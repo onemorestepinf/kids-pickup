@@ -12,16 +12,16 @@
   <title>아이 픽업 매니저</title>
 
   <!-- =================================================================== -->
-  <!-- ★ 여기에 복사해 두신 Firebase 설정(firebaseConfig)을 붙여넣으세요 ★ -->
+  <!-- ★ 여기에 기존에 넣어두신 Firebase 설정(firebaseConfig)을 붙여넣으세요 ★ -->
   <!-- =================================================================== -->
   <script>
     window.FIREBASE_CONFIG = {
-      apiKey: "AIzaSyCxL6nPHe9ktNv8AEWaJFqtuCwuisTooKI",
-      authDomain: "kids-pickup-manager.firebaseapp.com",
-      projectId: "kids-pickup-manager",
-      storageBucket: "kids-pickup-manager.firebasestorage.app",
-      messagingSenderId: "212329203863",
-      appId: "1:212329203863:web:cd688fe0949192704a41d2",
+      apiKey: "여기에_apiKey_입력",
+      authDomain: "여기에_authDomain_입력",
+      projectId: "여기에_projectId_입력",
+      storageBucket: "여기에_storageBucket_입력",
+      messagingSenderId: "여기에_messagingSenderId_입력",
+      appId: "여기에_appId_입력"
     };
   </script>
   <!-- =================================================================== -->
@@ -50,30 +50,26 @@
     .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
     .grid-block {
       position: absolute;
-      left: 2px;
-      right: 2px;
       border-radius: 8px;
       overflow: hidden;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      border: 1px solid rgba(0,0,0,0.06);
+      border: 1px solid rgba(0,0,0,0.08);
       cursor: pointer;
       transition: transform 0.12s ease, opacity 0.15s ease;
-      z-index: 10;
     }
     .grid-block:active { transform: scale(0.97); }
     .grid-block-strip {
-      font-size: 9px;
+      font-size: 8.5px;
       line-height: 1.15;
       padding: 2px 3px;
-      background: rgba(255,255,255,0.68);
+      background: rgba(255,255,255,0.78);
       white-space: nowrap;
       overflow: hidden;
-      text-overflow: ellipsis;
       display: flex;
       align-items: center;
-      justify-content: center;
+      justify-content: space-between;
       gap: 2px;
       color: #333d4b;
       font-weight: 500;
@@ -91,8 +87,8 @@
     }
     .dot {
       display: inline-block;
-      width: 6px;
-      height: 6px;
+      width: 5.5px;
+      height: 5.5px;
       border-radius: 9999px;
       flex-shrink: 0;
     }
@@ -189,17 +185,18 @@
   <div id="toast" class="fixed top-16 left-1/2 -translate-x-1/2 z-50 bg-gray-900/90 text-white text-xs font-medium px-4 py-2.5 rounded-full shadow-lg opacity-0 pointer-events-none transition-opacity duration-200"></div>
 
   <!-- =================================================================== -->
-  <!-- FIREBASE MODULE BRIDGE (실시간 동기화 & 구글 로그인)                 -->
+  <!-- FIREBASE MODULE BRIDGE (트랜잭션 기반 안전한 실시간 동기화)           -->
   <!-- =================================================================== -->
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
     import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
-    import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+    import { getFirestore, doc, setDoc, onSnapshot, runTransaction } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 
     const cfg = window.FIREBASE_CONFIG;
     const isConfigured = cfg && cfg.apiKey && !cfg.apiKey.includes("여기에_");
 
     let app, auth, db, unsubDoc = null;
+    window.fbReady = false;
 
     function setSyncBadge(status) {
       const el = document.getElementById('sync-badge');
@@ -244,20 +241,54 @@
       }
     }
 
-    window.fbSave = async function(dataObj) {
-      if (!db || !auth.currentUser) return;
+    // ★ 핵심 디버깅 개선: 트랜잭션 기반 병합 저장 (부부 동시 편집/백그라운드 복귀 시 덮어쓰기 방지)
+    window.fbMutate = async function(mutatorFn) {
+      if (!db || !auth.currentUser || !window.fbReady) {
+        window.showToast && window.showToast('서버 연결 중입니다. 잠시 후 다시 시도해 주세요.');
+        return false;
+      }
+      const docRef = doc(db, 'families', 'main');
       try {
         setSyncBadge('saving');
-        // Firestore does not accept undefined values; strip them cleanly
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(docRef);
+          const base = snap.exists() ? snap.data() : window.getSampleData();
+          const current = {
+            assignees: Array.isArray(base.assignees) ? base.assignees : [],
+            weeklyTemplates: Array.isArray(base.weeklyTemplates) ? base.weeklyTemplates : [],
+            dailyLogs: (base.dailyLogs && typeof base.dailyLogs === 'object') ? base.dailyLogs : {}
+          };
+          mutatorFn(current);
+          const clean = JSON.parse(JSON.stringify(current));
+          clean._updatedBy = auth.currentUser.email;
+          clean._updatedAt = new Date().toISOString();
+          tx.set(docRef, clean);
+        });
+        setSyncBadge('synced');
+        return true;
+      } catch (err) {
+        console.error('Firestore transaction error:', err);
+        setSyncBadge('error');
+        window.showToast && window.showToast('저장에 실패했습니다. 네트워크를 확인해 주세요.');
+        return false;
+      }
+    };
+
+    // JSON 전체 복원용
+    window.fbReplaceAll = async function(dataObj) {
+      if (!db || !auth.currentUser) return false;
+      try {
+        setSyncBadge('saving');
         const clean = JSON.parse(JSON.stringify(dataObj));
         clean._updatedBy = auth.currentUser.email;
         clean._updatedAt = new Date().toISOString();
         await setDoc(doc(db, 'families', 'main'), clean);
         setSyncBadge('synced');
+        return true;
       } catch (err) {
-        console.error('Firestore save error:', err);
+        console.error('Firestore replace error:', err);
         setSyncBadge('error');
-        window.showToast && window.showToast('저장에 실패했습니다. 네트워크를 확인해 주세요.');
+        return false;
       }
     };
 
@@ -280,6 +311,7 @@
 
     window.fbLogout = async function() {
       if (unsubDoc) { unsubDoc(); unsubDoc = null; }
+      window.fbReady = false;
       await signOut(auth);
       showAuthUI('login');
     };
@@ -294,6 +326,7 @@
       onAuthStateChanged(auth, (user) => {
         if (!user) {
           if (unsubDoc) { unsubDoc(); unsubDoc = null; }
+          window.fbReady = false;
           window.currentUserEmail = null;
           showAuthUI('login');
           return;
@@ -308,11 +341,11 @@
           document.getElementById('app-root').classList.remove('hidden');
 
           if (!snap.exists()) {
-            // First-time setup: push initial sample schedule to Firestore
             const initial = window.getSampleData();
-            await window.fbSave(initial);
+            await window.fbReplaceAll(initial);
           } else {
             const remoteData = snap.data();
+            window.fbReady = true;
             window.onRemoteDataSync(remoteData);
             setSyncBadge('synced');
           }
@@ -332,9 +365,10 @@
   <!-- MAIN APP UI LOGIC                                                   -->
   <!-- =================================================================== -->
   <script>
-    const START_HOUR = 7;
-    const END_HOUR = 20;
-    const HOUR_HEIGHT = 48;
+    const START_HOUR = 8;
+    const END_HOUR = 21;
+    const HOUR_HEIGHT = 54;
+    const SNAPSHOT_KEY = 'kids_pickup_auto_snapshots_v1';
 
     const COLOR_PRESETS = [
       { id: 'beige',  name: '베이지(학교)', bg: '#FEF3C7', border: '#FDE68A', text: '#78350F' },
@@ -363,6 +397,39 @@
     function parseDateKey(str) {
       const [y, m, d] = str.split('-').map(Number);
       return new Date(y, m - 1, d);
+    }
+
+    function minutesToTime(totalMin) {
+      const h = Math.floor(totalMin / 60);
+      const m = totalMin % 60;
+      return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+    }
+
+    function timeToMinutes(t) {
+      if (!t || !t.includes(':')) return 0;
+      const [h, m] = t.split(':').map(Number);
+      return h * 60 + m;
+    }
+
+    // 주어진 날짜가 속한 주의 월요일 반환
+    function getMondayOfDate(dateObj) {
+      const d = new Date(dateObj.getFullYear(), dateObj.getMonth(), dateObj.getDate());
+      const dow = d.getDay(); // 0=Sun..6=Sat
+      const diff = dow === 0 ? -6 : (1 - dow);
+      d.setDate(d.getDate() + diff);
+      return d;
+    }
+
+    // 해당 월의 몇째 주인지 계산 (목요일 기준 월/주차)
+    function getMonthWeekLabel(mondayDate) {
+      const thu = new Date(mondayDate);
+      thu.setDate(mondayDate.getDate() + 3);
+      const month = thu.getMonth() + 1;
+      const weekNum = Math.ceil(thu.getDate() / 7);
+      const fri = new Date(mondayDate);
+      fri.setDate(mondayDate.getDate() + 4);
+      const rangeStr = `${mondayDate.getMonth() + 1}.${mondayDate.getDate()}~${fri.getMonth() + 1}.${fri.getDate()}`;
+      return { title: `${month}월 ${weekNum}주차`, range: rangeStr };
     }
 
     window.getSampleData = function() {
@@ -427,12 +494,35 @@
     let state = {
       activeTab: 'daily',
       selectedDate: formatDateKey(new Date()),
+      weeklyOffset: 0, // 0 = 이번 주, -1 = 지난 주, +1 = 다음 주
       weeklyFilter: 'all',
       monthlyYear: new Date().getFullYear(),
       monthlyMonth: new Date().getMonth(),
       monthlyFilter: 'all',
+      lastUpdatedInfo: null,
       data: window.getSampleData()
     };
+
+    // 자동 로컬 복구 스냅샷 저장 (최근 5개 보관 - 일정 유실 대비)
+    function pushAutoSnapshot(remoteData) {
+      try {
+        const list = JSON.parse(localStorage.getItem(SNAPSHOT_KEY) || '[]');
+        const sig = JSON.stringify(remoteData.weeklyTemplates || []);
+        if (list.length > 0 && list[0].sig === sig) return;
+        list.unshift({
+          savedAt: new Date().toISOString(),
+          tplCount: (remoteData.weeklyTemplates || []).length,
+          updatedBy: remoteData._updatedBy || '-',
+          sig,
+          data: {
+            assignees: remoteData.assignees || [],
+            weeklyTemplates: remoteData.weeklyTemplates || [],
+            dailyLogs: remoteData.dailyLogs || {}
+          }
+        });
+        localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(list.slice(0, 5)));
+      } catch (e) {}
+    }
 
     window.onRemoteDataSync = function(remoteData) {
       state.data = {
@@ -440,11 +530,20 @@
         weeklyTemplates: remoteData.weeklyTemplates || [],
         dailyLogs: remoteData.dailyLogs || {}
       };
+      state.lastUpdatedInfo = {
+        by: remoteData._updatedBy || '-',
+        at: remoteData._updatedAt || ''
+      };
+      pushAutoSnapshot(remoteData);
       render();
     };
 
-    function saveData() {
-      if (window.fbSave) window.fbSave(state.data);
+    // 로컬 낙관적 업데이트 + Firestore 트랜잭션 병합 실행
+    async function mutateData(mutatorFn, toastMsg = null) {
+      mutatorFn(state.data);
+      render();
+      const ok = await window.fbMutate(mutatorFn);
+      if (ok && toastMsg) showToast(toastMsg);
     }
 
     window.showToast = function(msg) {
@@ -452,7 +551,7 @@
       el.textContent = msg;
       el.classList.remove('opacity-0');
       clearTimeout(window._toastTimer);
-      window._toastTimer = setTimeout(() => el.classList.add('opacity-0'), 2000);
+      window._toastTimer = setTimeout(() => el.classList.add('opacity-0'), 2200);
     };
 
     function getAssignee(id) {
@@ -463,19 +562,14 @@
       return COLOR_PRESETS.find(c => c.id === id) || COLOR_PRESETS[2];
     }
 
-    function timeToMinutes(t) {
-      const [h, m] = t.split(':').map(Number);
-      return h * 60 + m;
-    }
-
-    function ensureDailyLog(dateKey) {
-      if (!state.data.dailyLogs) state.data.dailyLogs = {};
-      if (!state.data.dailyLogs[dateKey]) {
-        state.data.dailyLogs[dateKey] = { dailyNote: '', overrides: {}, adhocEvents: [] };
+    function ensureDailyLogOn(dataObj, dateKey) {
+      if (!dataObj.dailyLogs) dataObj.dailyLogs = {};
+      if (!dataObj.dailyLogs[dateKey]) {
+        dataObj.dailyLogs[dateKey] = { dailyNote: '', overrides: {}, adhocEvents: [] };
       }
-      if (!state.data.dailyLogs[dateKey].overrides) state.data.dailyLogs[dateKey].overrides = {};
-      if (!state.data.dailyLogs[dateKey].adhocEvents) state.data.dailyLogs[dateKey].adhocEvents = [];
-      return state.data.dailyLogs[dateKey];
+      if (!dataObj.dailyLogs[dateKey].overrides) dataObj.dailyLogs[dateKey].overrides = {};
+      if (!dataObj.dailyLogs[dateKey].adhocEvents) dataObj.dailyLogs[dateKey].adhocEvents = [];
+      return dataObj.dailyLogs[dateKey];
     }
 
     function getEventsForDate(dateKey) {
@@ -484,12 +578,13 @@
       const log = (state.data.dailyLogs && state.data.dailyLogs[dateKey]) || { dailyNote: '', overrides: {}, adhocEvents: [] };
 
       const fromTemplates = (state.data.weeklyTemplates || [])
-        .filter(t => t.daysOfWeek.includes(dow))
+        .filter(t => Array.isArray(t.daysOfWeek) && t.daysOfWeek.includes(dow))
         .map(t => {
           const ov = (log.overrides && log.overrides[t.id]) || {};
           return {
             ...t,
             source: 'template',
+            dateKey,
             isCanceled: !!ov.isCanceled,
             isOverridden: !!(ov.returningAssigneeId || ov.goingAssigneeId || ov.isCanceled),
             going: { ...t.going, assigneeId: ov.goingAssigneeId || t.going.assigneeId },
@@ -498,14 +593,73 @@
         });
 
       const adhocs = (log.adhocEvents || []).map(e => ({
-        ...e, source: 'adhoc', isCanceled: false, isOverridden: false
+        ...e, source: 'adhoc', dateKey, isCanceled: false, isOverridden: false
       }));
 
       return [...fromTemplates, ...adhocs].sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime));
     }
 
+    // ★ 겹침 레이아웃 계산: 가장 긴 일정이 맨 아래(zIndex 낮음), 짧은 일정이 위로(들여쓰기 + 그림자 + 겹침 클러스터 ID 부여)
+    function layoutOverlappingEvents(events) {
+      const items = events.map(ev => {
+        const s = Math.max(START_HOUR * 60, timeToMinutes(ev.startTime));
+        const e = Math.min(END_HOUR * 60, timeToMinutes(ev.endTime));
+        return {
+          ev,
+          startMin: s,
+          endMin: e,
+          duration: Math.max(1, e - s)
+        };
+      }).filter(it => it.endMin > it.startMin);
+
+      // 시작 시각 오름차순, 같으면 긴 일정 먼저
+      items.sort((a, b) => a.startMin - b.startMin || b.duration - a.duration);
+
+      // 겹치는 그룹(클러스터) 묶기
+      const clusters = [];
+      let curCluster = [];
+      let curMaxEnd = -1;
+
+      for (const it of items) {
+        if (curCluster.length === 0 || it.startMin < curMaxEnd) {
+          curCluster.push(it);
+          curMaxEnd = Math.max(curMaxEnd, it.endMin);
+        } else {
+          clusters.push(curCluster);
+          curCluster = [it];
+          curMaxEnd = it.endMin;
+        }
+      }
+      if (curCluster.length > 0) clusters.push(curCluster);
+
+      const positioned = [];
+      clusters.forEach((cluster) => {
+        // 클러스터 내부: 긴 일정이 바닥(index 0), 짧은 일정이 위로(index 1, 2...)
+        cluster.sort((a, b) => b.duration - a.duration || a.startMin - b.startMin);
+        const clusterIds = cluster.map(x => `${x.ev.source}:${x.ev.id}`);
+        const isOverlapped = cluster.length > 1;
+
+        cluster.forEach((it, idx) => {
+          positioned.push({
+            ...it,
+            stackIndex: idx,
+            clusterSize: cluster.length,
+            isOverlapped,
+            clusterIds
+          });
+        });
+      });
+
+      return positioned;
+    }
+
     function switchTab(tab) {
       state.activeTab = tab;
+      if (tab === 'monthly' && state.selectedDate) {
+        const sel = parseDateKey(state.selectedDate);
+        state.monthlyYear = sel.getFullYear();
+        state.monthlyMonth = sel.getMonth();
+      }
       document.querySelectorAll('.nav-btn').forEach(btn => {
         btn.classList.remove('text-blue-600');
         btn.classList.add('text-gray-400');
@@ -566,6 +720,17 @@
       const now = new Date();
       const nowMin = now.getHours() * 60 + now.getMinutes();
 
+      // 겹침 체크 (일간 화면에서도 겹침 경고 배지 표시)
+      const overlapIds = new Set();
+      for (let i = 0; i < activeEvents.length; i++) {
+        for (let j = i + 1; j < activeEvents.length; j++) {
+          if (timeToMinutes(activeEvents[j].startTime) < timeToMinutes(activeEvents[i].endTime)) {
+            overlapIds.add(activeEvents[i].id);
+            overlapIds.add(activeEvents[j].id);
+          }
+        }
+      }
+
       const cardsHtml = events.length === 0
         ? `<div class="bg-white rounded-2xl border border-gray-100 p-8 text-center text-gray-400 text-sm">
              <p class="mb-2">이 날짜에 등록된 일정이 없습니다.</p>
@@ -578,6 +743,7 @@
             const sMin = timeToMinutes(ev.startTime);
             const eMin = timeToMinutes(ev.endTime);
             const isNow = isToday && !ev.isCanceled && nowMin >= sMin && nowMin <= eMin;
+            const isOverlapped = overlapIds.has(ev.id);
 
             return `
               <div class="relative pl-5 pb-4">
@@ -587,9 +753,10 @@
 
                 <div class="rounded-2xl p-3.5 transition ${isNow ? 'ring-2 ring-blue-500 shadow-md bg-white' : 'bg-white border border-gray-100 shadow-sm'} ${ev.isCanceled ? 'opacity-55' : ''}">
                   <div class="flex items-start justify-between gap-2 mb-2">
-                    <div class="flex items-center gap-2 flex-wrap">
+                    <div class="flex items-center gap-1.5 flex-wrap">
                       <span class="text-xs font-bold ${isNow ? 'text-blue-600' : 'text-gray-500'}">${ev.startTime} - ${ev.endTime}</span>
                       ${isNow ? '<span class="text-[10px] font-bold bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full">진행 중</span>' : ''}
+                      ${isOverlapped ? '<span class="text-[10px] font-bold bg-rose-100 text-rose-700 px-2 py-0.5 rounded-full">시간 겹침</span>' : ''}
                       ${ev.source === 'adhoc' ? '<span class="text-[10px] font-bold bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded-full">임시</span>' : ''}
                       ${ev.isOverridden && !ev.isCanceled ? '<span class="text-[10px] font-bold bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full">오늘 변경됨</span>' : ''}
                       ${ev.isCanceled ? '<span class="text-[10px] font-bold bg-gray-200 text-gray-600 px-2 py-0.5 rounded-full">오늘 휴원</span>' : ''}
@@ -606,9 +773,16 @@
                         <span class="text-[10px] font-bold text-gray-400 shrink-0">↑ 등원</span>
                         <span class="font-medium text-gray-700 truncate">${ev.going.locationFull || ev.going.locationShort}</span>
                       </div>
-                      <span class="inline-flex items-center gap-1 text-[11px] font-semibold text-gray-700 bg-white px-2 py-0.5 rounded-full border border-gray-200 shrink-0">
-                        <span class="dot" style="background:${gAsg.dotColor}"></span>${gAsg.name}
-                      </span>
+                      ${ev.source === 'template' ? `
+                        <button onclick="openDailyOverrideModal('${ev.id}', '${state.selectedDate}')" class="inline-flex items-center gap-1 text-[11px] font-semibold text-gray-700 bg-white hover:bg-blue-50 px-2 py-0.5 rounded-full border border-gray-200 shrink-0">
+                          <span class="dot" style="background:${gAsg.dotColor}"></span>${gAsg.name}
+                          <svg class="w-3 h-3 text-gray-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5"/></svg>
+                        </button>
+                      ` : `
+                        <span class="inline-flex items-center gap-1 text-[11px] font-semibold text-gray-700 bg-white px-2 py-0.5 rounded-full border border-gray-200 shrink-0">
+                          <span class="dot" style="background:${gAsg.dotColor}"></span>${gAsg.name}
+                        </span>
+                      `}
                     </div>
                     <div class="flex items-center justify-between gap-2">
                       <div class="flex items-center gap-1.5 min-w-0">
@@ -616,7 +790,7 @@
                         <span class="font-medium text-gray-800 truncate">${ev.returning.locationFull || ev.returning.locationShort}</span>
                       </div>
                       ${ev.source === 'template' ? `
-                        <button onclick="openDailyOverrideModal('${ev.id}')" class="inline-flex items-center gap-1 text-[11px] font-bold text-gray-800 bg-white hover:bg-blue-50 px-2 py-0.5 rounded-full border border-gray-300 shrink-0">
+                        <button onclick="openDailyOverrideModal('${ev.id}', '${state.selectedDate}')" class="inline-flex items-center gap-1 text-[11px] font-bold text-gray-800 bg-white hover:bg-blue-50 px-2 py-0.5 rounded-full border border-gray-300 shrink-0">
                           <span class="dot" style="background:${rAsg.dotColor}"></span>${rAsg.name}
                           <svg class="w-3 h-3 text-gray-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5"/></svg>
                         </button>
@@ -638,11 +812,11 @@
                     </div>
                     <div class="flex items-center gap-1.5">
                       ${ev.source === 'template' ? `
-                        <button onclick="toggleDailyCancel('${ev.id}')" class="text-[11px] font-medium px-2.5 py-1.5 rounded-lg ${ev.isCanceled ? 'bg-blue-50 text-blue-600' : 'bg-gray-100 text-gray-500 hover:bg-gray-200'}">
+                        <button onclick="toggleDailyCancel('${ev.id}', '${state.selectedDate}')" class="text-[11px] font-medium px-2.5 py-1.5 rounded-lg ${ev.isCanceled ? 'bg-blue-50 text-blue-600' : 'bg-gray-100 text-gray-500 hover:bg-gray-200'}">
                           ${ev.isCanceled ? '휴원 취소' : '오늘 휴원'}
                         </button>
                       ` : `
-                        <button onclick="deleteAdhocEvent('${ev.id}')" class="text-[11px] font-medium px-2.5 py-1.5 rounded-lg bg-red-50 text-red-600">
+                        <button onclick="deleteAdhocEvent('${ev.id}', '${state.selectedDate}')" class="text-[11px] font-medium px-2.5 py-1.5 rounded-lg bg-red-50 text-red-600">
                           삭제
                         </button>
                       `}
@@ -689,7 +863,7 @@
     }
 
     function openDailyNoteModal() {
-      const log = ensureDailyLog(state.selectedDate);
+      const log = (state.data.dailyLogs && state.data.dailyLogs[state.selectedDate]) || { dailyNote: '' };
       openModal(`
         <h3 class="text-base font-bold text-gray-900 mb-3">📌 오늘의 메모 (${state.selectedDate})</h3>
         <textarea id="daily-note-input" rows="3" placeholder="예: 미술 앞치마 챙기기, 아빠 야근으로 할머니 픽업" class="w-full rounded-xl border border-gray-200 p-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 mb-4">${log.dailyNote || ''}</textarea>
@@ -702,28 +876,28 @@
 
     function saveDailyNote() {
       const val = document.getElementById('daily-note-input').value.trim();
-      const log = ensureDailyLog(state.selectedDate);
-      log.dailyNote = val;
-      saveData();
+      const targetDate = state.selectedDate;
       closeModal();
-      render();
-      showToast('오늘의 메모가 동기화되었습니다.');
+      mutateData((d) => {
+        const log = ensureDailyLogOn(d, targetDate);
+        log.dailyNote = val;
+      }, '오늘의 메모가 저장되었습니다.');
     }
 
-    function openDailyOverrideModal(templateId) {
+    function openDailyOverrideModal(templateId, targetDate = state.selectedDate) {
       const tpl = state.data.weeklyTemplates.find(t => t.id === templateId);
       if (!tpl) return;
-      const log = ensureDailyLog(state.selectedDate);
-      const ov = log.overrides[templateId] || {};
+      const log = (state.data.dailyLogs && state.data.dailyLogs[targetDate]) || { overrides: {} };
+      const ov = (log.overrides && log.overrides[templateId]) || {};
       const curGoing = ov.goingAssigneeId || tpl.going.assigneeId;
       const curReturning = ov.returningAssigneeId || tpl.returning.assigneeId;
       const optionsHtml = (sel) => state.data.assignees.map(a => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${a.name}</option>`).join('');
 
       openModal(`
         <div class="mb-4">
-          <span class="text-[11px] font-bold text-amber-600 bg-amber-50 px-2 py-0.5 rounded-full">오늘(${state.selectedDate})만 적용</span>
+          <span class="text-[11px] font-bold text-amber-600 bg-amber-50 px-2 py-0.5 rounded-full">${targetDate} 하루만 적용</span>
           <h3 class="text-base font-bold text-gray-900 mt-1.5">${tpl.title} 담당자 변경</h3>
-          <p class="text-xs text-gray-500 mt-0.5">고정 주간 시간표는 유지되고, 오늘 일정만 변경됩니다.</p>
+          <p class="text-xs text-gray-500 mt-0.5">고정 주간 시간표는 유지되고, 이 날짜 일정만 변경됩니다.</p>
         </div>
         <div class="space-y-3 mb-5">
           <div>
@@ -736,72 +910,117 @@
           </div>
         </div>
         <div class="flex gap-2">
-          <button onclick="resetDailyOverride('${templateId}')" class="px-4 py-3 rounded-xl bg-gray-100 text-gray-600 text-xs font-semibold">원래대로</button>
-          <button onclick="saveDailyOverride('${templateId}')" class="flex-1 py-3 rounded-xl bg-blue-600 text-white text-sm font-semibold">오늘만 변경 저장</button>
+          <button onclick="resetDailyOverride('${templateId}', '${targetDate}')" class="px-4 py-3 rounded-xl bg-gray-100 text-gray-600 text-xs font-semibold">원래대로</button>
+          <button onclick="saveDailyOverride('${templateId}', '${targetDate}')" class="flex-1 py-3 rounded-xl bg-blue-600 text-white text-sm font-semibold">이 날만 변경 저장</button>
         </div>
       `);
     }
 
-    function saveDailyOverride(templateId) {
-      const tpl = state.data.weeklyTemplates.find(t => t.id === templateId);
+    function saveDailyOverride(templateId, targetDate) {
       const g = document.getElementById('ov-going').value;
       const r = document.getElementById('ov-returning').value;
-      const log = ensureDailyLog(state.selectedDate);
-      const prev = log.overrides[templateId] || {};
-      const next = { ...prev };
-      if (g !== tpl.going.assigneeId) next.goingAssigneeId = g; else delete next.goingAssigneeId;
-      if (r !== tpl.returning.assigneeId) next.returningAssigneeId = r; else delete next.returningAssigneeId;
-      if (!next.goingAssigneeId && !next.returningAssigneeId && !next.isCanceled) {
-        delete log.overrides[templateId];
-      } else {
-        log.overrides[templateId] = next;
-      }
-      saveData();
       closeModal();
-      render();
-      showToast('오늘의 픽업 담당자가 변경되었습니다.');
+      mutateData((d) => {
+        const tpl = (d.weeklyTemplates || []).find(t => t.id === templateId);
+        if (!tpl) return;
+        const log = ensureDailyLogOn(d, targetDate);
+        const prev = log.overrides[templateId] || {};
+        const next = { ...prev };
+        if (g !== tpl.going.assigneeId) next.goingAssigneeId = g; else delete next.goingAssigneeId;
+        if (r !== tpl.returning.assigneeId) next.returningAssigneeId = r; else delete next.returningAssigneeId;
+        if (!next.goingAssigneeId && !next.returningAssigneeId && !next.isCanceled) {
+          delete log.overrides[templateId];
+        } else {
+          log.overrides[templateId] = next;
+        }
+      }, '해당 날짜의 담당자가 변경되었습니다.');
     }
 
-    function resetDailyOverride(templateId) {
-      const log = ensureDailyLog(state.selectedDate);
-      delete log.overrides[templateId];
-      saveData();
+    function resetDailyOverride(templateId, targetDate) {
       closeModal();
-      render();
-      showToast('기본 시간표 담당자로 복원되었습니다.');
+      mutateData((d) => {
+        if (d.dailyLogs && d.dailyLogs[targetDate] && d.dailyLogs[targetDate].overrides) {
+          delete d.dailyLogs[targetDate].overrides[templateId];
+        }
+      }, '기본 시간표 담당자로 복원되었습니다.');
     }
 
-    function toggleDailyCancel(templateId) {
-      const log = ensureDailyLog(state.selectedDate);
-      const prev = log.overrides[templateId] || {};
-      const nextCanceled = !prev.isCanceled;
-      log.overrides[templateId] = { ...prev, isCanceled: nextCanceled };
-      if (!nextCanceled && !prev.goingAssigneeId && !prev.returningAssigneeId) {
-        delete log.overrides[templateId];
-      }
-      saveData();
-      render();
-      showToast(nextCanceled ? '오늘 휴원으로 표시했습니다.' : '휴원 표시를 해제했습니다.');
+    function toggleDailyCancel(templateId, targetDate = state.selectedDate) {
+      let nextState = false;
+      mutateData((d) => {
+        const log = ensureDailyLogOn(d, targetDate);
+        const prev = log.overrides[templateId] || {};
+        nextState = !prev.isCanceled;
+        log.overrides[templateId] = { ...prev, isCanceled: nextState };
+        if (!nextState && !prev.goingAssigneeId && !prev.returningAssigneeId) {
+          delete log.overrides[templateId];
+        }
+      }, '');
+      showToast(nextState ? '해당 날짜 휴원으로 표시했습니다.' : '휴원 표시를 해제했습니다.');
     }
 
-    function deleteAdhocEvent(adhocId) {
-      const log = ensureDailyLog(state.selectedDate);
-      log.adhocEvents = (log.adhocEvents || []).filter(e => e.id !== adhocId);
-      saveData();
-      render();
-      showToast('임시 일정이 삭제되었습니다.');
+    function deleteAdhocEvent(adhocId, targetDate = state.selectedDate) {
+      if (!confirm('이 임시 일정을 삭제할까요?')) return;
+      closeModal();
+      mutateData((d) => {
+        if (d.dailyLogs && d.dailyLogs[targetDate] && Array.isArray(d.dailyLogs[targetDate].adhocEvents)) {
+          d.dailyLogs[targetDate].adhocEvents = d.dailyLogs[targetDate].adhocEvents.filter(e => e.id !== adhocId);
+        }
+      }, '임시 일정이 삭제되었습니다.');
     }
 
-    // ================= WEEKLY VIEW =================
+    // ================= WEEKLY VIEW (주간 이동 + 08~21시 + 겹침 스택) =================
+    function changeWeek(delta) {
+      state.weeklyOffset += delta;
+      render();
+    }
+
+    function goThisWeek() {
+      state.weeklyOffset = 0;
+      render();
+    }
+
     function setWeeklyFilter(id) {
       state.weeklyFilter = id;
       render();
     }
 
+    function onWeeklyColumnClick(event, dow) {
+      const rect = event.currentTarget.getBoundingClientRect();
+      const y = Math.max(0, event.clientY - rect.top);
+      const rawMin = START_HOUR * 60 + (y / HOUR_HEIGHT) * 60;
+      const snappedStart = Math.max(START_HOUR * 60, Math.min((END_HOUR - 1) * 60, Math.floor(rawMin / 30) * 30));
+      const snappedEnd = Math.min(END_HOUR * 60, snappedStart + 60);
+      openTemplateFormModal(null, {
+        daysOfWeek: [dow],
+        startTime: minutesToTime(snappedStart),
+        endTime: minutesToTime(snappedEnd)
+      });
+    }
+
     function renderWeeklyView() {
       const totalHours = END_HOUR - START_HOUR;
       const gridHeight = totalHours * HOUR_HEIGHT;
-      const todayDow = new Date().getDay();
+      const todayKey = formatDateKey(new Date());
+
+      // 현재 보고 있는 주의 월요일 계산
+      const baseMonday = getMondayOfDate(new Date());
+      baseMonday.setDate(baseMonday.getDate() + state.weeklyOffset * 7);
+      const weekInfo = getMonthWeekLabel(baseMonday);
+
+      // 월~금 날짜 객체 배열 생성
+      const weekDays = [];
+      for (let i = 0; i < 5; i++) {
+        const dt = new Date(baseMonday);
+        dt.setDate(baseMonday.getDate() + i);
+        weekDays.push({
+          dow: i + 1,
+          dateObj: dt,
+          dateKey: formatDateKey(dt),
+          dayNum: dt.getDate(),
+          isToday: formatDateKey(dt) === todayKey
+        });
+      }
 
       const filterPills = [{ id: 'all', name: '전체', dotColor: null }, ...state.data.assignees].map(a => {
         const active = state.weeklyFilter === a.id;
@@ -818,29 +1037,38 @@
       for (let h = START_HOUR; h <= END_HOUR; h++) {
         const top = (h - START_HOUR) * HOUR_HEIGHT;
         timeLabelsHtml += `<div class="absolute right-1.5 text-[10px] font-medium text-gray-400 -translate-y-1/2" style="top:${top}px">${String(h).padStart(2, '0')}:00</div>`;
-        if (h < END_HOUR) gridLinesHtml += `<div class="absolute left-0 right-0 border-t border-gray-100" style="top:${top}px"></div>`;
+        if (h < END_HOUR) gridLinesHtml += `<div class="absolute left-0 right-0 border-t border-gray-100 pointer-events-none" style="top:${top}px"></div>`;
       }
 
       const familyCounts = {};
       state.data.assignees.filter(a => a.category === 'family').forEach(a => familyCounts[a.id] = 0);
 
+      let outOfRangeCount = 0;
       let columnsHtml = '';
-      for (let dow = 1; dow <= 5; dow++) {
-        const isTodayCol = dow === todayDow;
-        const dayTemplates = state.data.weeklyTemplates.filter(t => t.daysOfWeek.includes(dow));
 
-        dayTemplates.forEach(t => {
-          const rAsg = getAssignee(t.returning.assigneeId);
+      weekDays.forEach((wd) => {
+        const dayEvents = getEventsForDate(wd.dateKey);
+
+        // 가족 하원 횟수 집계 (휴원 제외, 해당 주 실제 변경 반영)
+        dayEvents.filter(e => !e.isCanceled).forEach(e => {
+          const rAsg = getAssignee(e.returning.assigneeId);
           if (rAsg.category === 'family') familyCounts[rAsg.id] = (familyCounts[rAsg.id] || 0) + 1;
         });
 
-        const blocksHtml = dayTemplates.map(t => {
-          const sMin = Math.max(START_HOUR * 60, timeToMinutes(t.startTime));
-          const eMin = Math.min(END_HOUR * 60, timeToMinutes(t.endTime));
-          if (eMin <= sMin) return '';
+        // 08:00~21:00 범위 밖 일정 카운트
+        dayEvents.forEach(e => {
+          if (timeToMinutes(e.endTime) <= START_HOUR * 60 || timeToMinutes(e.startTime) >= END_HOUR * 60) {
+            outOfRangeCount++;
+          }
+        });
 
-          const topPx = ((sMin - START_HOUR * 60) / 60) * HOUR_HEIGHT;
-          const heightPx = Math.max(36, ((eMin - sMin) / 60) * HOUR_HEIGHT - 2);
+        // ★ 겹침 레이아웃 계산 (긴 일정 아래, 짧은 일정 위 + 들여쓰기)
+        const positioned = layoutOverlappingEvents(dayEvents);
+
+        const blocksHtml = positioned.map(item => {
+          const t = item.ev;
+          const topPx = ((item.startMin - START_HOUR * 60) / 60) * HOUR_HEIGHT;
+          const heightPx = Math.max(44, ((item.endMin - item.startMin) / 60) * HOUR_HEIGHT - 2);
           const color = getColorPreset(t.colorId);
           const gAsg = getAssignee(t.going.assigneeId);
           const rAsg = getAssignee(t.returning.assigneeId);
@@ -849,30 +1077,53 @@
             || t.going.assigneeId === state.weeklyFilter
             || t.returning.assigneeId === state.weeklyFilter;
 
+          // 겹침 스타일: stackIndex 0(가장 긴 일정)은 전체 폭, 1 이상(짧은 일정)은 왼쪽 들여쓰기 + 좌측 포인트 테두리 + 그림자
+          const leftPx = 2 + Math.min(item.stackIndex, 3) * 10;
+          const zIdx = 10 + item.stackIndex * 2;
+          const extraStyle = item.stackIndex > 0
+            ? `border-left: 3px solid ${color.text}; box-shadow: -2px 2px 7px rgba(0,0,0,0.16);`
+            : '';
+
+          const opacityVal = !matchesFilter ? '0.2' : (t.isCanceled ? '0.42' : '1');
+          const clusterParam = encodeURIComponent(JSON.stringify(item.clusterIds));
+
           return `
-            <div onclick="openTemplateDetailModal('${t.id}')"
+            <div onclick="event.stopPropagation(); onWeeklyBlockClick('${wd.dateKey}', '${t.source}', '${t.id}', '${clusterParam}')"
                  class="grid-block"
-                 style="top:${topPx}px; height:${heightPx}px; background-color:${color.bg}; border-color:${color.border}; opacity:${matchesFilter ? '1' : '0.22'};">
+                 style="top:${topPx}px; height:${heightPx}px; left:${leftPx}px; right:2px; z-index:${zIdx}; background-color:${color.bg}; border-color:${t.isOverridden ? '#F59E0B' : color.border}; opacity:${opacityVal}; ${extraStyle}">
+              <!-- 상단: 등원 위치 + 담당자 -->
               <div class="grid-block-strip border-b border-black/5">
                 <span class="truncate">↑${t.going.locationShort}</span>
-                <span class="dot" style="background:${gAsg.dotColor}"></span>
+                <span class="inline-flex items-center gap-0.5 shrink-0 font-bold text-gray-800">
+                  <span class="dot" style="background:${gAsg.dotColor}"></span>${gAsg.name}
+                </span>
               </div>
-              <div class="grid-block-title" style="color:${color.text};">${t.title}</div>
+              <!-- 중앙: 활동명 (+ 겹침/휴원/임시 표시) -->
+              <div class="relative flex-1 flex items-center justify-center px-0.5">
+                <div class="grid-block-title ${t.isCanceled ? 'line-through' : ''}" style="color:${color.text};">${t.title}</div>
+                ${item.isOverlapped ? `<span class="absolute top-0 right-0.5 text-[7.5px] font-extrabold bg-rose-500 text-white px-1 rounded leading-tight">겹침${item.clusterSize}</span>` : ''}
+                ${!item.isOverlapped && t.source === 'adhoc' ? `<span class="absolute top-0 right-0.5 text-[7.5px] font-bold bg-emerald-600 text-white px-1 rounded leading-tight">임시</span>` : ''}
+                ${!item.isOverlapped && t.isOverridden && !t.isCanceled ? `<span class="absolute top-0 right-0.5 text-[7.5px] font-bold bg-amber-500 text-white px-1 rounded leading-tight">변경</span>` : ''}
+              </div>
+              <!-- 하단: 하원 위치 + 담당자 -->
               <div class="grid-block-strip border-t border-black/5">
                 <span class="truncate">↓${t.returning.locationShort}</span>
-                <span class="dot" style="background:${rAsg.dotColor}"></span>
-                <span class="truncate font-bold">${rAsg.name}</span>
+                <span class="inline-flex items-center gap-0.5 shrink-0 font-bold text-gray-900">
+                  <span class="dot" style="background:${rAsg.dotColor}"></span>${rAsg.name}
+                </span>
               </div>
             </div>
           `;
         }).join('');
 
         columnsHtml += `
-          <div class="relative flex-1 border-l border-gray-100 ${isTodayCol ? 'bg-blue-50/40' : ''}" style="height:${gridHeight}px">
+          <div onclick="onWeeklyColumnClick(event, ${wd.dow})"
+               class="relative flex-1 border-l border-gray-100 cursor-pointer active:bg-blue-50/50 transition ${wd.isToday ? 'bg-blue-50/40' : ''}"
+               style="height:${gridHeight}px">
             ${blocksHtml}
           </div>
         `;
-      }
+      });
 
       const summaryParts = state.data.assignees
         .filter(a => a.category === 'family')
@@ -880,30 +1131,48 @@
 
       return `
         <div class="bg-white px-4 pt-3 pb-3 border-b border-gray-100">
-          <div class="flex items-center justify-between mb-2.5">
-            <h1 class="text-lg font-extrabold text-gray-900">주간 시간표</h1>
-            <button onclick="openTemplateFormModal()" class="text-xs font-semibold bg-gray-100 hover:bg-gray-200 text-gray-700 px-3 py-1.5 rounded-lg flex items-center gap-1">
-              <span>🎨</span> 고정 일정 추가
-            </button>
+          <!-- 주간 이동 네비게이션 -->
+          <div class="flex items-center justify-between mb-2">
+            <div class="flex items-center gap-1.5">
+              <button onclick="changeWeek(-1)" class="w-8 h-8 rounded-full hover:bg-gray-100 flex items-center justify-center text-gray-600" aria-label="이전 주">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5"/></svg>
+              </button>
+              <div>
+                <h1 class="text-base font-extrabold text-gray-900 leading-tight">${weekInfo.title}</h1>
+                <div class="text-[11px] font-medium text-gray-400">${weekInfo.range}</div>
+              </div>
+              <button onclick="changeWeek(1)" class="w-8 h-8 rounded-full hover:bg-gray-100 flex items-center justify-center text-gray-600" aria-label="다음 주">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5"/></svg>
+              </button>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button onclick="goThisWeek()" class="text-xs font-semibold px-2.5 py-1.5 rounded-lg ${state.weeklyOffset === 0 ? 'bg-blue-50 text-blue-600' : 'bg-gray-100 text-gray-600'}">이번 주</button>
+              <button onclick="openTemplateFormModal()" class="text-xs font-semibold bg-gray-900 text-white px-2.5 py-1.5 rounded-lg">+ 고정</button>
+            </div>
           </div>
+
+          <!-- 담당자 필터 -->
           <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">${filterPills}</div>
-          <div class="mt-2 flex items-center gap-3 text-[11px] text-gray-500">
-            <span><strong>↑</strong> 등원·이동</span>
-            <span><strong>↓</strong> 하원·픽업</span>
-            <span class="ml-auto text-[10px] text-gray-400">블록 터치 시 상세/수정</span>
+          <div class="mt-1.5 flex items-center gap-2.5 text-[11px] text-gray-500">
+            <span><strong>↑</strong> 등원</span>
+            <span><strong>↓</strong> 하원</span>
+            <span class="ml-auto text-[10px] text-blue-600 font-medium">빈칸: 추가 · 블록: 상세/겹침확인</span>
           </div>
+          ${outOfRangeCount > 0 ? `<div class="mt-2 text-[11px] text-amber-700 bg-amber-50 rounded-lg px-2.5 py-1.5">08:00~21:00 시간 밖 일정이 ${outOfRangeCount}건 있습니다. 일간 탭에서 확인하세요.</div>` : ''}
         </div>
 
+        <!-- 요일 + 실제 날짜 헤더 -->
         <div class="bg-white sticky top-[53px] z-20 border-b border-gray-200 flex">
           <div class="w-11 shrink-0"></div>
-          ${[1,2,3,4,5].map(dow => `
-            <div class="flex-1 text-center py-2 ${dow === todayDow ? 'bg-blue-50/60' : ''}">
-              <span class="text-xs font-bold ${dow === todayDow ? 'text-blue-600' : 'text-gray-700'}">${DAY_NAMES[dow]}</span>
-              ${dow === todayDow ? '<div class="text-[9px] font-bold text-blue-600 leading-none mt-0.5">오늘</div>' : ''}
+          ${weekDays.map(wd => `
+            <div onclick="state.selectedDate='${wd.dateKey}'; switchTab('daily');" class="flex-1 text-center py-1.5 cursor-pointer ${wd.isToday ? 'bg-blue-50/70' : 'hover:bg-gray-50'}">
+              <div class="text-xs font-bold ${wd.isToday ? 'text-blue-600' : 'text-gray-700'}">${DAY_NAMES[wd.dow]}</div>
+              <div class="text-[10px] font-semibold ${wd.isToday ? 'text-blue-600' : 'text-gray-400'}">${wd.dayNum}일</div>
             </div>
           `).join('')}
         </div>
 
+        <!-- 시간표 그리드 (08:00~21:00) -->
         <div class="bg-white flex relative pt-2 pb-4 pr-1">
           <div class="w-11 shrink-0 relative" style="height:${gridHeight}px">${timeLabelsHtml}</div>
           <div class="flex-1 flex relative">${gridLinesHtml}${columnsHtml}</div>
@@ -911,14 +1180,103 @@
 
         <div class="px-4 py-4">
           <div class="bg-white rounded-2xl border border-gray-100 px-4 py-3 flex items-center justify-between shadow-sm">
-            <span class="text-xs font-bold text-gray-700">📊 주간 가족 하원 분담</span>
+            <span class="text-xs font-bold text-gray-700">📊 이 주 가족 하원 분담</span>
             <div class="flex items-center gap-2.5 text-xs text-gray-700 flex-wrap justify-end">${summaryParts.join('')}</div>
           </div>
         </div>
       `;
     }
 
-    function openTemplateDetailModal(templateId) {
+    // 주간 블록 터치 시: 겹친 일정이 여러 개면 겹침 선택 시트 먼저, 아니면 바로 상세 모달
+    function onWeeklyBlockClick(dateKey, source, id, encodedClusterIds) {
+      let clusterIds = [];
+      try { clusterIds = JSON.parse(decodeURIComponent(encodedClusterIds)); } catch (e) {}
+
+      if (clusterIds.length > 1) {
+        const dayEvents = getEventsForDate(dateKey);
+        const matched = clusterIds
+          .map(cid => {
+            const [s, eid] = cid.split(':');
+            return dayEvents.find(e => e.source === s && e.id === eid);
+          })
+          .filter(Boolean);
+
+        if (matched.length > 1) {
+          openOverlapListModal(dateKey, matched);
+          return;
+        }
+      }
+
+      if (source === 'template') {
+        openTemplateDetailModal(id, dateKey);
+      } else {
+        openAdhocDetailModal(id, dateKey);
+      }
+    }
+
+    function openOverlapListModal(dateKey, events) {
+      const listHtml = events.map(ev => {
+        const color = getColorPreset(ev.colorId);
+        const gAsg = getAssignee(ev.going.assigneeId);
+        const rAsg = getAssignee(ev.returning.assigneeId);
+        const clickHandler = ev.source === 'template'
+          ? `openTemplateDetailModal('${ev.id}', '${dateKey}')`
+          : `openAdhocDetailModal('${ev.id}', '${dateKey}')`;
+
+        return `
+          <button onclick="${clickHandler}" class="w-full text-left p-3.5 rounded-2xl border transition hover:brightness-95 mb-2.5"
+                  style="background:${color.bg}; border-color:${color.border};">
+            <div class="flex items-center justify-between mb-1">
+              <span class="text-sm font-extrabold" style="color:${color.text};">${ev.title}</span>
+              <span class="text-xs font-bold text-gray-700">${ev.startTime} - ${ev.endTime}</span>
+            </div>
+            <div class="text-[11px] text-gray-700 flex items-center justify-between">
+              <span>↑ ${ev.going.locationShort}(${gAsg.name})</span>
+              <span>↓ ${ev.returning.locationShort}(<b>${rAsg.name}</b>)</span>
+            </div>
+          </button>
+        `;
+      }).join('');
+
+      openModal(`
+        <div class="mb-3">
+          <span class="text-[11px] font-bold bg-rose-100 text-rose-700 px-2 py-0.5 rounded-full">시간이 겹치는 일정 ${events.length}건</span>
+          <h3 class="text-base font-bold text-gray-900 mt-1.5">확인할 일정을 선택하세요</h3>
+          <p class="text-xs text-gray-500 mt-0.5">긴 일정부터 짧은 일정 순으로 모두 표시됩니다.</p>
+        </div>
+        <div>${listHtml}</div>
+        <button onclick="closeModal()" class="w-full mt-2 py-3 rounded-xl bg-gray-100 text-gray-700 text-sm font-semibold">닫기</button>
+      `);
+    }
+
+    function openAdhocDetailModal(adhocId, dateKey) {
+      const log = state.data.dailyLogs && state.data.dailyLogs[dateKey];
+      const ev = log && (log.adhocEvents || []).find(e => e.id === adhocId);
+      if (!ev) return;
+      const color = getColorPreset(ev.colorId);
+      const rAsg = getAssignee(ev.returning.assigneeId);
+
+      openModal(`
+        <div class="flex items-center justify-between mb-3">
+          <div class="flex items-center gap-2">
+            <span class="px-2.5 py-1 rounded-lg text-sm font-extrabold" style="background:${color.bg}; color:${color.text};">${ev.title}</span>
+            <span class="text-xs font-bold bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded-full">임시 일정</span>
+          </div>
+          <span class="text-xs font-bold text-gray-700">${ev.startTime} - ${ev.endTime}</span>
+        </div>
+        <div class="bg-gray-50 rounded-2xl p-3.5 mb-4 text-xs space-y-1.5">
+          <div><span class="text-gray-400 font-bold">날짜:</span> ${dateKey}</div>
+          <div><span class="text-gray-400 font-bold">위치:</span> ${ev.returning.locationFull || ev.returning.locationShort}</div>
+          <div><span class="text-gray-400 font-bold">담당자:</span> ${rAsg.name}</div>
+        </div>
+        <div class="flex gap-2">
+          <button onclick="deleteAdhocEvent('${ev.id}', '${dateKey}')" class="flex-1 py-3 rounded-xl bg-red-50 text-red-600 text-sm font-bold">삭제</button>
+          <button onclick="closeModal()" class="flex-1 py-3 rounded-xl bg-gray-900 text-white text-sm font-semibold">닫기</button>
+        </div>
+      `);
+    }
+
+    function openTemplateDetailModal(templateId, contextDateKey = null) {
       const t = state.data.weeklyTemplates.find(x => x.id === templateId);
       if (!t) return;
       const color = getColorPreset(t.colorId);
@@ -936,7 +1294,7 @@
         </div>
         <div class="space-y-2.5 bg-gray-50 rounded-2xl p-3.5 mb-4 text-xs">
           <div>
-            <div class="text-[11px] font-bold text-gray-400 mb-0.5">↑ 등원 이동</div>
+            <div class="text-[11px] font-bold text-gray-400 mb-0.5">↑ 등원 이동 (기본)</div>
             <div class="flex items-center justify-between">
               <span class="font-semibold text-gray-800">${t.going.locationFull || t.going.locationShort} <span class="text-gray-400">(${t.going.locationShort})</span></span>
               <span class="inline-flex items-center gap-1 bg-white px-2 py-0.5 rounded-full border border-gray-200 font-semibold">
@@ -945,7 +1303,7 @@
             </div>
           </div>
           <div class="border-t border-gray-200/70 pt-2.5">
-            <div class="text-[11px] font-bold text-blue-500 mb-0.5">↓ 하원 픽업</div>
+            <div class="text-[11px] font-bold text-blue-500 mb-0.5">↓ 하원 픽업 (기본)</div>
             <div class="flex items-center justify-between">
               <span class="font-semibold text-gray-800">${t.returning.locationFull || t.returning.locationShort} <span class="text-gray-400">(${t.returning.locationShort})</span></span>
               <span class="inline-flex items-center gap-1 bg-white px-2 py-0.5 rounded-full border border-gray-200 font-bold">
@@ -963,19 +1321,30 @@
             </div>
           ` : ''}
         </div>
+
+        ${contextDateKey ? `
+          <div class="grid grid-cols-2 gap-2 mb-2.5">
+            <button onclick="openDailyOverrideModal('${t.id}', '${contextDateKey}')" class="py-2.5 rounded-xl bg-amber-50 text-amber-800 text-xs font-bold">${contextDateKey.slice(5)}만 담당자 변경</button>
+            <button onclick="toggleDailyCancel('${t.id}', '${contextDateKey}'); closeModal();" class="py-2.5 rounded-xl bg-gray-100 text-gray-700 text-xs font-bold">${contextDateKey.slice(5)} 휴원 토글</button>
+          </div>
+        ` : ''}
+
         <div class="flex gap-2">
           <button onclick="deleteTemplate('${t.id}')" class="px-4 py-3 rounded-xl bg-red-50 text-red-600 text-xs font-bold">삭제</button>
-          <button onclick="openTemplateFormModal('${t.id}')" class="flex-1 py-3 rounded-xl bg-gray-900 text-white text-sm font-semibold">고정 일정 수정</button>
+          <button onclick="openTemplateFormModal('${t.id}')" class="flex-1 py-3 rounded-xl bg-gray-900 text-white text-sm font-semibold">매주 고정 일정 수정</button>
         </div>
       `);
     }
 
+    // ★ 삭제 실수 방지 확인창 추가
     function deleteTemplate(id) {
-      state.data.weeklyTemplates = state.data.weeklyTemplates.filter(t => t.id !== id);
-      saveData();
+      const t = state.data.weeklyTemplates.find(x => x.id === id);
+      const name = t ? t.title : '이';
+      if (!confirm(`'${name}' 고정 일정을 정말 삭제할까요?\n(매주 반복되는 시간표에서 모두 제거됩니다)`)) return;
       closeModal();
-      render();
-      showToast('고정 일정이 삭제되었습니다.');
+      mutateData((d) => {
+        d.weeklyTemplates = (d.weeklyTemplates || []).filter(x => x.id !== id);
+      }, `'${name}' 고정 일정이 삭제되었습니다.`);
     }
 
     // ================= MONTHLY VIEW =================
@@ -1001,11 +1370,12 @@
         { id: 'all', label: '전체' },
         { id: 'override', label: '픽업 변경' },
         { id: 'cancel', label: '휴원' },
-        { id: 'adhoc', label: '행사·병원' }
+        { id: 'adhoc', label: '행사·병원' },
+        { id: 'note', label: '메모' }
       ];
 
       let cellsHtml = '';
-      for (let i = 0; i < firstDay; i++) cellsHtml += `<div class="min-h-[68px] border-t border-gray-100 bg-gray-50/40"></div>`;
+      for (let i = 0; i < firstDay; i++) cellsHtml += `<div class="min-h-[70px] border-t border-gray-100 bg-gray-50/40"></div>`;
 
       for (let day = 1; day <= daysInMonth; day++) {
         const key = `${y}-${String(m + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
@@ -1028,16 +1398,21 @@
             if (ov.isCanceled && (state.monthlyFilter === 'all' || state.monthlyFilter === 'cancel')) {
               badges.push(`<div class="truncate text-[9px] font-bold px-1 py-0.5 rounded bg-gray-200 text-gray-600">${title} 휴원</div>`);
             } else if ((ov.returningAssigneeId || ov.goingAssigneeId) && (state.monthlyFilter === 'all' || state.monthlyFilter === 'override')) {
-              const asg = getAssignee(ov.returningAssigneeId || ov.goingAssigneeId);
-              badges.push(`<div class="truncate text-[9px] font-bold px-1 py-0.5 rounded bg-amber-100 text-amber-800">${asg.name} 픽업</div>`);
+              const label = ov.returningAssigneeId
+                ? `${getAssignee(ov.returningAssigneeId).name} 픽업`
+                : `${getAssignee(ov.goingAssigneeId).name} 등원`;
+              badges.push(`<div class="truncate text-[9px] font-bold px-1 py-0.5 rounded bg-amber-100 text-amber-800">${label}</div>`);
             }
           });
+          if (log.dailyNote && log.dailyNote.trim() && (state.monthlyFilter === 'all' || state.monthlyFilter === 'note')) {
+            badges.push(`<div class="truncate text-[9px] font-bold px-1 py-0.5 rounded bg-yellow-100 text-yellow-800">📌 ${log.dailyNote.trim()}</div>`);
+          }
         }
 
         const numColor = dow === 0 ? 'text-red-500' : (dow === 6 ? 'text-blue-500' : 'text-gray-800');
 
         cellsHtml += `
-          <div onclick="selectMonthlyDate('${key}')" class="min-h-[68px] border-t border-gray-100 p-1 cursor-pointer transition ${isSelected ? 'bg-blue-50/70 ring-1 ring-inset ring-blue-400' : 'bg-white hover:bg-gray-50'}">
+          <div onclick="selectMonthlyDate('${key}')" class="min-h-[70px] border-t border-gray-100 p-1 cursor-pointer transition ${isSelected ? 'bg-blue-50/70 ring-1 ring-inset ring-blue-400' : 'bg-white hover:bg-gray-50'}">
             <div class="flex justify-center mb-1">
               <span class="w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-bold ${isToday ? 'bg-blue-600 text-white' : numColor}">${day}</span>
             </div>
@@ -1052,12 +1427,17 @@
       const selDateObj = parseDateKey(state.selectedDate);
       const selEvents = getEventsForDate(state.selectedDate).filter(e => !e.isCanceled);
       const selLog = state.data.dailyLogs && state.data.dailyLogs[state.selectedDate];
-      const exceptionCount = (selLog?.adhocEvents?.length || 0) + Object.keys(selLog?.overrides || {}).length;
-      const flowSummary = selEvents.length > 0 ? selEvents.map(e => `${e.startTime} ${e.title}`).join(' → ') : '등록된 일정이 없습니다.';
+      const exceptionCount = (selLog?.adhocEvents?.length || 0)
+        + Object.keys(selLog?.overrides || {}).length
+        + (selLog?.dailyNote && selLog.dailyNote.trim() ? 1 : 0);
+
+      const flowSummary = selEvents.length > 0
+        ? selEvents.map(e => `${e.startTime} ${e.title}(${getAssignee(e.returning.assigneeId).name})`).join(' → ')
+        : '등록된 일정이 없습니다.';
 
       return `
         <div class="bg-white px-4 pt-3 pb-3 border-b border-gray-100">
-          <div class="flex items-center justify-between mb-2.5">
+          <div class="flex items-center justify-between mb-2">
             <div class="flex items-center gap-2">
               <button onclick="changeMonth(-1)" class="w-8 h-8 rounded-full hover:bg-gray-100 flex items-center justify-center text-gray-500">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5"/></svg>
@@ -1069,8 +1449,9 @@
             </div>
             <button onclick="state.monthlyYear=new Date().getFullYear(); state.monthlyMonth=new Date().getMonth(); state.selectedDate=formatDateKey(new Date()); render();" class="text-xs font-semibold bg-gray-100 text-gray-600 px-3 py-1.5 rounded-lg">오늘</button>
           </div>
-          <div class="flex items-center gap-1.5">
-            ${filters.map(f => `<button onclick="setMonthlyFilter('${f.id}')" class="px-3 py-1.5 rounded-full text-xs font-semibold ${state.monthlyFilter === f.id ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-600'}">${f.label}</button>`).join('')}
+          <p class="text-[11px] text-gray-400 mb-2">달력에는 평소와 다른 특이사항(픽업 변경·휴원·임시 일정·메모)만 표시됩니다.</p>
+          <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            ${filters.map(f => `<button onclick="setMonthlyFilter('${f.id}')" class="shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold ${state.monthlyFilter === f.id ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-600'}">${f.label}</button>`).join('')}
           </div>
         </div>
 
@@ -1085,7 +1466,7 @@
           <div class="bg-white rounded-2xl border border-gray-100 p-4 shadow-sm">
             <div class="flex items-center justify-between mb-2">
               <h2 class="text-sm font-extrabold text-gray-900">${selDateObj.getMonth() + 1}월 ${selDateObj.getDate()}일 (${DAY_NAMES[selDateObj.getDay()]})</h2>
-              ${exceptionCount > 0 ? `<span class="text-[11px] font-bold bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full">예외·행사 ${exceptionCount}건</span>` : '<span class="text-[11px] font-medium text-gray-400">기본 시간표</span>'}
+              ${exceptionCount > 0 ? `<span class="text-[11px] font-bold bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full">특이사항 ${exceptionCount}건</span>` : '<span class="text-[11px] font-medium text-gray-400">기본 시간표</span>'}
             </div>
             <p class="text-xs text-gray-600 leading-relaxed mb-3">${flowSummary}</p>
             ${selLog?.dailyNote ? `<p class="text-[11px] text-amber-800 bg-amber-50 rounded-lg px-2.5 py-1.5 mb-3">📌 ${selLog.dailyNote}</p>` : ''}
@@ -1135,17 +1516,36 @@
           </div>
         `).join('');
 
+      // 자동 복구 스냅샷 목록
+      let snapshots = [];
+      try { snapshots = JSON.parse(localStorage.getItem(SNAPSHOT_KEY) || '[]'); } catch (e) {}
+      const snapHtml = snapshots.length === 0
+        ? '<p class="text-[11px] text-gray-400">저장된 자동 스냅샷이 없습니다.</p>'
+        : snapshots.map((s, idx) => {
+            const dt = new Date(s.savedAt);
+            const ts = `${dt.getMonth()+1}/${dt.getDate()} ${String(dt.getHours()).padStart(2,'0')}:${String(dt.getMinutes()).padStart(2,'0')}`;
+            return `
+              <div class="flex items-center justify-between py-2 border-b border-gray-100 last:border-0 text-xs">
+                <div>
+                  <div class="font-semibold text-gray-700">${ts} · 고정일정 ${s.tplCount}건</div>
+                  <div class="text-[10px] text-gray-400">수정: ${s.updatedBy}</div>
+                </div>
+                <button onclick="restoreAutoSnapshot(${idx})" class="text-[11px] font-bold text-blue-600 bg-blue-50 px-2.5 py-1 rounded-lg">복원</button>
+              </div>
+            `;
+          }).join('');
+
       return `
         <div class="px-4 pt-4 space-y-4">
           <h1 class="text-lg font-extrabold text-gray-900">설정 및 관리</h1>
 
-          <!-- Account & Sync Status -->
           <section class="bg-white rounded-2xl border border-gray-100 p-4 shadow-sm flex items-center justify-between">
             <div>
               <div class="text-xs font-bold text-gray-400">로그인된 가족 계정</div>
               <div class="text-sm font-bold text-gray-800 mt-0.5">${window.currentUserEmail || '-'}</div>
+              ${state.lastUpdatedInfo && state.lastUpdatedInfo.at ? `<div class="text-[10px] text-gray-400 mt-0.5">마지막 동기화: ${new Date(state.lastUpdatedInfo.at).toLocaleString('ko-KR')}</div>` : ''}
             </div>
-            <button onclick="window.fbLogout()" class="text-xs font-semibold bg-gray-100 hover:bg-gray-200 text-gray-600 px-3 py-1.5 rounded-lg">로그아웃</button>
+            <button onclick="window.fbLogout()" class="text-xs font-semibold bg-gray-100 hover:bg-gray-200 text-gray-600 px-3 py-1.5 rounded-lg shrink-0">로그아웃</button>
           </section>
 
           <section class="bg-white rounded-2xl border border-gray-100 p-4 shadow-sm">
@@ -1165,7 +1565,13 @@
           </section>
 
           <section class="bg-white rounded-2xl border border-gray-100 p-4 shadow-sm">
-            <h2 class="text-sm font-extrabold text-gray-900 mb-2">데이터 백업</h2>
+            <h2 class="text-sm font-extrabold text-gray-900 mb-1">자동 백업 스냅샷 (이 기기 최근 5개)</h2>
+            <p class="text-[11px] text-gray-400 mb-2">실수로 일정을 지웠을 때 이전 시점으로 바로 되돌릴 수 있습니다.</p>
+            <div>${snapHtml}</div>
+          </section>
+
+          <section class="bg-white rounded-2xl border border-gray-100 p-4 shadow-sm">
+            <h2 class="text-sm font-extrabold text-gray-900 mb-2">데이터 파일 백업</h2>
             <div class="grid grid-cols-2 gap-2">
               <button onclick="exportJson()" class="py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-bold">JSON 백업 저장</button>
               <label class="py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-bold text-center cursor-pointer">
@@ -1176,6 +1582,18 @@
           </section>
         </div>
       `;
+    }
+
+    async function restoreAutoSnapshot(idx) {
+      let snapshots = [];
+      try { snapshots = JSON.parse(localStorage.getItem(SNAPSHOT_KEY) || '[]'); } catch (e) {}
+      const target = snapshots[idx];
+      if (!target) return;
+      if (!confirm(`이 시점(고정일정 ${target.tplCount}건)으로 시간표를 복원할까요?`)) return;
+      state.data = target.data;
+      render();
+      const ok = await window.fbReplaceAll(state.data);
+      if (ok) showToast('선택한 시점으로 복원되었습니다.');
     }
 
     function openAddAssigneeModal() {
@@ -1218,19 +1636,19 @@
       if (!name) { alert('이름을 입력해 주세요.'); return; }
       const category = document.getElementById('asg-cat').value;
       const dotColor = document.querySelector('input[name="asg-dot"]:checked').value;
-      state.data.assignees.push({ id: 'asg_' + Date.now(), name, category, dotColor });
-      saveData();
+      const newItem = { id: 'asg_' + Date.now(), name, category, dotColor };
       closeModal();
-      render();
-      showToast(`'${name}' 담당자가 추가되었습니다.`);
+      mutateData((d) => {
+        d.assignees = d.assignees || [];
+        d.assignees.push(newItem);
+      }, `'${name}' 담당자가 추가되었습니다.`);
     }
 
     function deleteAssignee(id) {
       if (!confirm('이 담당자를 삭제할까요?')) return;
-      state.data.assignees = state.data.assignees.filter(a => a.id !== id);
-      saveData();
-      render();
-      showToast('담당자가 삭제되었습니다.');
+      mutateData((d) => {
+        d.assignees = (d.assignees || []).filter(a => a.id !== id);
+      }, '담당자가 삭제되었습니다.');
     }
 
     function exportJson() {
@@ -1248,14 +1666,14 @@
       const file = ev.target.files[0];
       if (!file) return;
       const reader = new FileReader();
-      reader.onload = (e) => {
+      reader.onload = async (e) => {
         try {
           const parsed = JSON.parse(e.target.result);
           if (!parsed.assignees || !parsed.weeklyTemplates) throw new Error();
           state.data = parsed;
-          saveData();
           render();
-          showToast('데이터를 불러와 동기화했습니다.');
+          const ok = await window.fbReplaceAll(state.data);
+          if (ok) showToast('데이터를 불러와 동기화했습니다.');
         } catch {
           alert('올바른 백업 JSON 파일이 아닙니다.');
         }
@@ -1286,13 +1704,14 @@
       `);
     }
 
-    function openTemplateFormModal(editId = null) {
+    function openTemplateFormModal(editId = null, prefill = null) {
       const existing = editId ? state.data.weeklyTemplates.find(t => t.id === editId) : null;
+      // ★ 새 고정 일정 추가 시 요일 기본값: 아무것도 선택되지 않은 빈 배열 [] (빈칸 클릭 시에만 해당 요일 1개 선택)
       const t = existing || {
         title: '',
-        daysOfWeek: [1, 3, 5],
-        startTime: '15:00',
-        endTime: '16:00',
+        daysOfWeek: (prefill && Array.isArray(prefill.daysOfWeek)) ? prefill.daysOfWeek : [],
+        startTime: (prefill && prefill.startTime) ? prefill.startTime : '15:00',
+        endTime: (prefill && prefill.endTime) ? prefill.endTime : '16:00',
         colorId: 'blue',
         going: { locationShort: '정문', locationFull: '', assigneeId: 'walk' },
         returning: { locationShort: '후문', locationFull: '', assigneeId: 'mom' },
@@ -1321,11 +1740,11 @@
           </div>
           <div class="grid grid-cols-2 gap-2">
             <div>
-              <label class="block font-semibold text-gray-600 mb-1">시작 시각 (07:00~)</label>
+              <label class="block font-semibold text-gray-600 mb-1">시작 시각 (08:00~)</label>
               <input id="tf-start" type="time" value="${t.startTime}" class="w-full rounded-xl border border-gray-200 p-2.5 text-sm" />
             </div>
             <div>
-              <label class="block font-semibold text-gray-600 mb-1">종료 시각 (~20:00)</label>
+              <label class="block font-semibold text-gray-600 mb-1">종료 시각 (~21:00)</label>
               <input id="tf-end" type="time" value="${t.endTime}" class="w-full rounded-xl border border-gray-200 p-2.5 text-sm" />
             </div>
           </div>
@@ -1396,16 +1815,17 @@
         contactPhone: document.getElementById('tf-cphone').value.trim()
       };
 
-      if (editId) {
-        const idx = state.data.weeklyTemplates.findIndex(t => t.id === editId);
-        if (idx >= 0) state.data.weeklyTemplates[idx] = newObj;
-      } else {
-        state.data.weeklyTemplates.push(newObj);
-      }
-      saveData();
       closeModal();
-      render();
-      showToast(editId ? '고정 일정이 수정되었습니다.' : '새 고정 일정이 추가되었습니다.');
+      mutateData((d) => {
+        d.weeklyTemplates = d.weeklyTemplates || [];
+        if (editId) {
+          const idx = d.weeklyTemplates.findIndex(t => t.id === editId);
+          if (idx >= 0) d.weeklyTemplates[idx] = newObj;
+          else d.weeklyTemplates.push(newObj);
+        } else {
+          d.weeklyTemplates.push(newObj);
+        }
+      }, editId ? '고정 일정이 수정되었습니다.' : '새 고정 일정이 추가되었습니다.');
     }
 
     function openAdhocModal() {
@@ -1472,19 +1892,20 @@
       if (!title) { alert('일정 이름을 입력해 주세요.'); return; }
       if (timeToMinutes(endTime) <= timeToMinutes(startTime)) { alert('종료 시각은 시작 시각보다 늦어야 합니다.'); return; }
 
-      const log = ensureDailyLog(dateKey);
-      log.adhocEvents.push({
+      const newAdhoc = {
         id: 'adhoc_' + Date.now(),
         title, startTime, endTime, colorId,
         going: { locationShort: loc.slice(0, 4), locationFull: loc, assigneeId: asg },
         returning: { locationShort: loc.slice(0, 4), locationFull: loc, assigneeId: asg },
         contactName: '', contactPhone: ''
-      });
+      };
+
       state.selectedDate = dateKey;
-      saveData();
       closeModal();
-      render();
-      showToast('임시 일정이 추가되었습니다.');
+      mutateData((d) => {
+        const log = ensureDailyLogOn(d, dateKey);
+        log.adhocEvents.push(newAdhoc);
+      }, '임시 일정이 추가되었습니다.');
     }
 
     function openModal(html) {
