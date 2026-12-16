@@ -16,12 +16,12 @@
   <!-- =================================================================== -->
   <script>
     window.FIREBASE_CONFIG = {
-      apiKey: "AIzaSyCxL6nPHe9ktNv8AEWaJFqtuCwuisTooKI",
-      authDomain: "kids-pickup-manager.firebaseapp.com",
-      projectId: "kids-pickup-manager",
-      storageBucket: "kids-pickup-manager.firebasestorage.app",
-      messagingSenderId: "212329203863",
-      appId: "1:212329203863:web:cd688fe0949192704a41d2",
+      apiKey: "여기에_apiKey_입력",
+      authDomain: "여기에_authDomain_입력",
+      projectId: "여기에_projectId_입력",
+      storageBucket: "여기에_storageBucket_입력",
+      messagingSenderId: "여기에_messagingSenderId_입력",
+      appId: "여기에_appId_입력"
     };
   </script>
   <!-- =================================================================== -->
@@ -152,6 +152,7 @@
           아
         </div>
         <span class="font-bold text-[15px] text-gray-800 tracking-tight">아이 픽업 매니저</span>
+        <span class="text-[10px] font-bold text-gray-400 bg-gray-100 px-1.5 py-0.5 rounded">v5</span>
       </div>
       <div class="flex items-center gap-2">
         <span id="sync-badge" class="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
@@ -207,7 +208,7 @@
 
   <!-- Modal / Bottom Sheet Container -->
   <div id="modal-root" class="fixed inset-0 z-50 hidden">
-    <div onclick="closeModal()" class="sheet-backdrop absolute inset-0 bg-black/40 backdrop-blur-[1px]"></div>
+    <div onclick="handleModalBackdropClick()" class="sheet-backdrop absolute inset-0 bg-black/40 backdrop-blur-[1px]"></div>
     <div id="modal-panel" class="sheet-panel absolute bottom-0 left-0 right-0 max-w-[540px] mx-auto bg-white rounded-t-3xl max-h-[88dvh] overflow-y-auto p-5 pb-8 shadow-2xl"></div>
   </div>
 
@@ -390,15 +391,15 @@
   </script>
 
   <!-- =================================================================== -->
-  <!-- MAIN APP UI LOGIC                                                   -->
+  <!-- MAIN APP UI LOGIC (v5: 이 날만 수정 / 이 날만 제외 / 드래그 범위 선택) -->
   <!-- =================================================================== -->
   <script>
     const START_HOUR = 8;
     const END_HOUR = 21;
     const HOUR_HEIGHT = 60; // 1시간 = 60px (1분 = 1px, 15분 = 15px)
-    const SNAP_MINUTES = 15; // 드래그 시간 조정 간격: 15분
+    const SNAP_MINUTES = 15;
     const SNAPSHOT_KEY = 'kids_pickup_auto_snapshots_v1';
-    const WEEK_DOW_ORDER = [1, 2, 3, 4, 5, 6, 0]; // 월, 화, 수, 목, 금, 토, 일
+    const WEEK_DOW_ORDER = [1, 2, 3, 4, 5, 6, 0];
 
     const COLOR_PRESETS = [
       { id: 'beige',  name: '베이지(학교)', bg: '#FEF3C7', border: '#FDE68A', text: '#78350F' },
@@ -439,6 +440,19 @@
       if (!t || !t.includes(':')) return 0;
       const [h, m] = t.split(':').map(Number);
       return h * 60 + m;
+    }
+
+    function escapeHtml(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function escapeJsStr(str) {
+      return String(str || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
     }
 
     function getMondayOfDate(dateObj) {
@@ -598,6 +612,27 @@
       return dataObj.dailyLogs[dateKey];
     }
 
+    // Override 객체가 실질적인 변경 사항을 담고 있는지 확인
+    function hasAnyOverride(ov) {
+      if (!ov) return false;
+      return !!(
+        ov.isCanceled ||
+        ov.isExcluded ||
+        ov.title ||
+        ov.startTime ||
+        ov.endTime ||
+        ov.colorId ||
+        ov.goingAssigneeId ||
+        ov.goingLocationShort ||
+        ov.goingLocationFull !== undefined ||
+        ov.returningAssigneeId ||
+        ov.returningLocationShort ||
+        ov.returningLocationFull !== undefined ||
+        ov.note
+      );
+    }
+
+    // 특정 날짜에 적용되는 실제 이벤트 목록 (v5: isExcluded는 숨기고, 시간/제목/색상/위치/메모 개별 덮어쓰기 반영)
     function getEventsForDate(dateKey) {
       const dateObj = parseDateKey(dateKey);
       const dow = dateObj.getDay();
@@ -605,24 +640,53 @@
 
       const fromTemplates = (state.data.weeklyTemplates || [])
         .filter(t => Array.isArray(t.daysOfWeek) && t.daysOfWeek.includes(dow))
+        .filter(t => {
+          const ov = log.overrides && log.overrides[t.id];
+          return !(ov && ov.isExcluded);
+        })
         .map(t => {
           const ov = (log.overrides && log.overrides[t.id]) || {};
+          const overridden = hasAnyOverride(ov);
           return {
             ...t,
+            title: ov.title || t.title,
+            startTime: ov.startTime || t.startTime,
+            endTime: ov.endTime || t.endTime,
+            colorId: ov.colorId || t.colorId,
             source: 'template',
             dateKey,
             isCanceled: !!ov.isCanceled,
-            isOverridden: !!(ov.returningAssigneeId || ov.goingAssigneeId || ov.isCanceled),
-            going: { ...t.going, assigneeId: ov.goingAssigneeId || t.going.assigneeId },
-            returning: { ...t.returning, assigneeId: ov.returningAssigneeId || t.returning.assigneeId }
+            isOverridden: overridden,
+            overrideNote: ov.note || '',
+            going: {
+              locationShort: ov.goingLocationShort || t.going.locationShort,
+              locationFull: ov.goingLocationFull !== undefined ? ov.goingLocationFull : t.going.locationFull,
+              assigneeId: ov.goingAssigneeId || t.going.assigneeId
+            },
+            returning: {
+              locationShort: ov.returningLocationShort || t.returning.locationShort,
+              locationFull: ov.returningLocationFull !== undefined ? ov.returningLocationFull : t.returning.locationFull,
+              assigneeId: ov.returningAssigneeId || t.returning.assigneeId
+            }
           };
         });
 
       const adhocs = (log.adhocEvents || []).map(e => ({
-        ...e, source: 'adhoc', dateKey, isCanceled: false, isOverridden: false
+        ...e, source: 'adhoc', dateKey, isCanceled: false, isOverridden: false, overrideNote: ''
       }));
 
       return [...fromTemplates, ...adhocs].sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime));
+    }
+
+    // 특정 날짜에서 '이 날만 제외' 처리된 고정 일정 목록 조회 (복원용)
+    function getExcludedTemplatesForDate(dateKey) {
+      const dateObj = parseDateKey(dateKey);
+      const dow = dateObj.getDay();
+      const log = state.data.dailyLogs && state.data.dailyLogs[dateKey];
+      if (!log || !log.overrides) return [];
+      return (state.data.weeklyTemplates || [])
+        .filter(t => Array.isArray(t.daysOfWeek) && t.daysOfWeek.includes(dow))
+        .filter(t => log.overrides[t.id] && log.overrides[t.id].isExcluded);
     }
 
     function layoutOverlappingEvents(events) {
@@ -676,10 +740,11 @@
     }
 
     // ===================================================================
-    // ★ 주간 시간표 드래그 & 리사이즈 (15분 단위 스냅)
+    // ★ 주간 시간표 드래그 & 리사이즈 (v5: 고정 일정은 적용 범위 선택 팝업)
     // ===================================================================
     let dragState = null;
     window._suppressClickUntil = 0;
+    window._modalCancelCallback = null;
 
     function showDragPill(text) {
       const el = document.getElementById('drag-time-pill');
@@ -702,7 +767,7 @@
 
       const isTouch = e.pointerType !== 'mouse';
       dragState = {
-        mode, // 'move' | 'resize'
+        mode,
         pointerId: e.pointerId,
         isTouch,
         active: false,
@@ -720,7 +785,6 @@
         timer: null
       };
 
-      // 하단 리사이즈 핸들은 터치/마우스 모두 즉시 활성화, 본체 이동은 터치 시 200ms 꾹 누르기로 스크롤과 구분
       if (mode === 'resize') {
         activateDrag();
       } else if (isTouch) {
@@ -755,13 +819,11 @@
 
       if (!dragState.active) {
         if (dragState.isTouch) {
-          // 꾹 누르기 전에 손가락이 움직이면 일반 스크롤로 간주하고 드래그 취소
           if (Math.hypot(dx, dy) > 8) {
             cleanupDrag();
           }
           return;
         } else {
-          // 마우스는 세로로 5px 이상 끌면 즉시 드래그 시작
           if (Math.abs(dy) >= 5) {
             activateDrag();
           } else {
@@ -812,22 +874,20 @@
         if (curStart !== origStart || curEnd !== origEnd) {
           const newStartStr = minutesToTime(curStart);
           const newEndStr = minutesToTime(curEnd);
-          mutateData((d) => {
-            if (source === 'template') {
-              const target = (d.weeklyTemplates || []).find(t => t.id === id);
-              if (target) {
-                target.startTime = newStartStr;
-                target.endTime = newEndStr;
-              }
-            } else {
+
+          if (source === 'template') {
+            // ★ v5: 고정 일정 드래그 시 '이 날짜만 변경' vs '매주 고정 일정 변경' 선택 시트
+            openDragScopeModal(dateKey, id, title, minutesToTime(origStart), minutesToTime(origEnd), newStartStr, newEndStr);
+          } else {
+            mutateData((d) => {
               const log = d.dailyLogs && d.dailyLogs[dateKey];
               const target = log && (log.adhocEvents || []).find(ev => ev.id === id);
               if (target) {
                 target.startTime = newStartStr;
                 target.endTime = newEndStr;
               }
-            }
-          }, `'${title}' 시간이 ${newStartStr} - ${newEndStr}로 조정되었습니다.`);
+            }, `'${title}' 임시 일정 시간이 ${newStartStr} - ${newEndStr}로 조정되었습니다.`);
+          }
         } else {
           render();
         }
@@ -850,6 +910,76 @@
       window.removeEventListener('pointermove', onDragPointerMove);
       window.removeEventListener('pointerup', onDragPointerEnd);
       window.removeEventListener('pointercancel', onDragPointerCancel);
+    }
+
+    function openDragScopeModal(dateKey, templateId, title, oldStart, oldEnd, newStart, newEnd) {
+      const d = parseDateKey(dateKey);
+      const shortDate = `${d.getMonth() + 1}월 ${d.getDate()}일(${DAY_NAMES[d.getDay()]})`;
+
+      openModal(`
+        <div class="mb-4">
+          <span class="text-[11px] font-bold bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full">시간 변경 적용 범위</span>
+          <h3 class="text-base font-bold text-gray-900 mt-1.5">'${escapeHtml(title)}' 시간을 어디에 적용할까요?</h3>
+          <p class="text-xs text-gray-500 mt-1">
+            <span class="line-through text-gray-400">${oldStart} - ${oldEnd}</span>
+            <span class="mx-1">→</span>
+            <strong class="text-blue-600">${newStart} - ${newEnd}</strong>
+          </p>
+        </div>
+        <div class="space-y-2.5 mb-3">
+          <button onclick="applyDragScope('single', '${dateKey}', '${templateId}', '${newStart}', '${newEnd}', '${escapeJsStr(title)}')"
+                  class="w-full text-left p-4 rounded-2xl bg-amber-50 hover:bg-amber-100 border border-amber-200/70 transition">
+            <div class="text-sm font-extrabold text-amber-900">📌 ${shortDate} 하루만 변경</div>
+            <div class="text-xs text-amber-800/80 mt-0.5">매주 고정 시간표는 유지하고, 이 날짜만 시간을 조정합니다.</div>
+          </button>
+          <button onclick="applyDragScope('all', '${dateKey}', '${templateId}', '${newStart}', '${newEnd}', '${escapeJsStr(title)}')"
+                  class="w-full text-left p-4 rounded-2xl bg-blue-50 hover:bg-blue-100 border border-blue-200/70 transition">
+            <div class="text-sm font-extrabold text-blue-900">🗓️ 매주 고정 일정 전체 변경</div>
+            <div class="text-xs text-blue-800/80 mt-0.5">앞으로 매주 반복되는 '${escapeHtml(title)}' 시간을 일괄 변경합니다.</div>
+          </button>
+        </div>
+        <button onclick="cancelDragScope()" class="w-full py-3 rounded-xl bg-gray-100 text-gray-700 text-sm font-semibold">취소 (원래 시간 유지)</button>
+      `, () => {
+        render();
+      });
+    }
+
+    function applyDragScope(scope, dateKey, templateId, newStart, newEnd, title) {
+      window._modalCancelCallback = null;
+      closeModal();
+      if (scope === 'single') {
+        mutateData((d) => {
+          const tpl = (d.weeklyTemplates || []).find(t => t.id === templateId);
+          if (!tpl) return;
+          const log = ensureDailyLogOn(d, dateKey);
+          const prev = log.overrides[templateId] || {};
+          const next = { ...prev };
+          if (newStart !== tpl.startTime) next.startTime = newStart; else delete next.startTime;
+          if (newEnd !== tpl.endTime) next.endTime = newEnd; else delete next.endTime;
+          if (!hasAnyOverride(next)) delete log.overrides[templateId];
+          else log.overrides[templateId] = next;
+        }, `${dateKey.slice(5)} '${title}' 시간이 ${newStart} - ${newEnd}로 변경되었습니다.`);
+      } else {
+        mutateData((d) => {
+          const tpl = (d.weeklyTemplates || []).find(t => t.id === templateId);
+          if (tpl) {
+            tpl.startTime = newStart;
+            tpl.endTime = newEnd;
+          }
+          // 해당 날짜에 기존 시간 오버라이드가 있었다면 정리
+          if (d.dailyLogs && d.dailyLogs[dateKey] && d.dailyLogs[dateKey].overrides && d.dailyLogs[dateKey].overrides[templateId]) {
+            const ov = d.dailyLogs[dateKey].overrides[templateId];
+            delete ov.startTime;
+            delete ov.endTime;
+            if (!hasAnyOverride(ov)) delete d.dailyLogs[dateKey].overrides[templateId];
+          }
+        }, `매주 '${title}' 시간이 ${newStart} - ${newEnd}로 변경되었습니다.`);
+      }
+    }
+
+    function cancelDragScope() {
+      closeModal();
+      render();
     }
 
     // ===================================================================
@@ -909,6 +1039,7 @@
       const dateLabel = `${d.getMonth() + 1}월 ${d.getDate()}일 (${DAY_NAMES[d.getDay()]})`;
 
       const events = getEventsForDate(state.selectedDate);
+      const excludedList = getExcludedTemplatesForDate(state.selectedDate);
       const activeEvents = events.filter(e => !e.isCanceled);
       const log = (state.data.dailyLogs && state.data.dailyLogs[state.selectedDate]) || { dailyNote: '' };
 
@@ -934,7 +1065,7 @@
 
       const cardsHtml = events.length === 0
         ? `<div class="bg-white rounded-2xl border border-gray-100 p-8 text-center text-gray-400 text-sm">
-             <p class="mb-2">이 날짜에 등록된 일정이 없습니다.</p>
+             <p class="mb-2">이 날짜에 표시할 일정이 없습니다.</p>
              <button onclick="openAdhocModal()" class="text-blue-600 font-semibold text-xs bg-blue-50 px-3 py-1.5 rounded-full">+ 임시 일정 추가하기</button>
            </div>`
         : events.map(ev => {
@@ -959,12 +1090,12 @@
                       ${isNow ? '<span class="text-[10px] font-bold bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full">진행 중</span>' : ''}
                       ${isOverlapped ? '<span class="text-[10px] font-bold bg-rose-100 text-rose-700 px-2 py-0.5 rounded-full">시간 겹침</span>' : ''}
                       ${ev.source === 'adhoc' ? '<span class="text-[10px] font-bold bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded-full">임시</span>' : ''}
-                      ${ev.isOverridden && !ev.isCanceled ? '<span class="text-[10px] font-bold bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full">오늘 변경됨</span>' : ''}
+                      ${ev.isOverridden && !ev.isCanceled ? '<span class="text-[10px] font-bold bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full">이 날 변경됨</span>' : ''}
                       ${ev.isCanceled ? '<span class="text-[10px] font-bold bg-gray-200 text-gray-600 px-2 py-0.5 rounded-full">오늘 휴원</span>' : ''}
                     </div>
                     <span class="px-2 py-0.5 rounded-md text-[11px] font-bold shrink-0"
                           style="background-color:${color.bg}; color:${color.text}; border:1px solid ${color.border};">
-                      ${ev.title}
+                      ${escapeHtml(ev.title)}
                     </span>
                   </div>
 
@@ -972,47 +1103,53 @@
                     <div class="flex items-center justify-between gap-2">
                       <div class="flex items-center gap-1.5 min-w-0">
                         <span class="text-[10px] font-bold text-gray-400 shrink-0">↑ 등원</span>
-                        <span class="font-medium text-gray-700 truncate">${ev.going.locationFull || ev.going.locationShort}</span>
+                        <span class="font-medium text-gray-700 truncate">${escapeHtml(ev.going.locationFull || ev.going.locationShort)}</span>
                       </div>
                       ${ev.source === 'template' ? `
-                        <button onclick="openDailyOverrideModal('${ev.id}', '${state.selectedDate}')" class="inline-flex items-center gap-1 text-[11px] font-semibold text-gray-700 bg-white hover:bg-blue-50 px-2 py-0.5 rounded-full border border-gray-200 shrink-0">
-                          <span class="dot" style="background:${gAsg.dotColor}"></span>${gAsg.name}
-                          <svg class="w-3 h-3 text-gray-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5"/></svg>
+                        <button onclick="openDailyEditModal('${ev.id}', '${state.selectedDate}')" class="inline-flex items-center gap-1 text-[11px] font-semibold text-gray-700 bg-white hover:bg-blue-50 px-2 py-0.5 rounded-full border border-gray-200 shrink-0">
+                          <span class="dot" style="background:${gAsg.dotColor}"></span>${escapeHtml(gAsg.name)}
                         </button>
                       ` : `
                         <span class="inline-flex items-center gap-1 text-[11px] font-semibold text-gray-700 bg-white px-2 py-0.5 rounded-full border border-gray-200 shrink-0">
-                          <span class="dot" style="background:${gAsg.dotColor}"></span>${gAsg.name}
+                          <span class="dot" style="background:${gAsg.dotColor}"></span>${escapeHtml(gAsg.name)}
                         </span>
                       `}
                     </div>
                     <div class="flex items-center justify-between gap-2">
                       <div class="flex items-center gap-1.5 min-w-0">
                         <span class="text-[10px] font-bold text-blue-500 shrink-0">↓ 하원</span>
-                        <span class="font-medium text-gray-800 truncate">${ev.returning.locationFull || ev.returning.locationShort}</span>
+                        <span class="font-medium text-gray-800 truncate">${escapeHtml(ev.returning.locationFull || ev.returning.locationShort)}</span>
                       </div>
                       ${ev.source === 'template' ? `
-                        <button onclick="openDailyOverrideModal('${ev.id}', '${state.selectedDate}')" class="inline-flex items-center gap-1 text-[11px] font-bold text-gray-800 bg-white hover:bg-blue-50 px-2 py-0.5 rounded-full border border-gray-300 shrink-0">
-                          <span class="dot" style="background:${rAsg.dotColor}"></span>${rAsg.name}
-                          <svg class="w-3 h-3 text-gray-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5"/></svg>
+                        <button onclick="openDailyEditModal('${ev.id}', '${state.selectedDate}')" class="inline-flex items-center gap-1 text-[11px] font-bold text-gray-800 bg-white hover:bg-blue-50 px-2 py-0.5 rounded-full border border-gray-300 shrink-0">
+                          <span class="dot" style="background:${rAsg.dotColor}"></span>${escapeHtml(rAsg.name)}
                         </button>
                       ` : `
                         <span class="inline-flex items-center gap-1 text-[11px] font-bold text-gray-800 bg-white px-2 py-0.5 rounded-full border border-gray-200 shrink-0">
-                          <span class="dot" style="background:${rAsg.dotColor}"></span>${rAsg.name}
+                          <span class="dot" style="background:${rAsg.dotColor}"></span>${escapeHtml(rAsg.name)}
                         </span>
                       `}
                     </div>
+                    ${ev.overrideNote ? `
+                      <div class="pt-1.5 mt-1 border-t border-gray-200/70 text-[11px] text-amber-800 font-medium">
+                        📝 ${escapeHtml(ev.overrideNote)}
+                      </div>
+                    ` : ''}
                   </div>
 
                   <div class="flex items-center justify-between gap-2">
                     <div class="flex items-center gap-1.5">
                       ${ev.contactPhone ? `
                         <a href="tel:${ev.contactPhone}" class="inline-flex items-center gap-1 text-[11px] font-semibold text-gray-700 bg-gray-100 hover:bg-gray-200 px-2.5 py-1.5 rounded-lg">
-                          📞 ${ev.contactName ? ev.contactName.slice(0, 7) : '전화'}
+                          📞 ${escapeHtml(ev.contactName ? ev.contactName.slice(0, 7) : '전화')}
                         </a>
                       ` : ''}
                     </div>
                     <div class="flex items-center gap-1.5">
                       ${ev.source === 'template' ? `
+                        <button onclick="openDailyEditModal('${ev.id}', '${state.selectedDate}')" class="text-[11px] font-semibold px-2.5 py-1.5 rounded-lg bg-amber-50 text-amber-800 hover:bg-amber-100">
+                          이 날만 수정
+                        </button>
                         <button onclick="toggleDailyCancel('${ev.id}', '${state.selectedDate}')" class="text-[11px] font-medium px-2.5 py-1.5 rounded-lg ${ev.isCanceled ? 'bg-blue-50 text-blue-600' : 'bg-gray-100 text-gray-500 hover:bg-gray-200'}">
                           ${ev.isCanceled ? '휴원 취소' : '오늘 휴원'}
                         </button>
@@ -1027,6 +1164,13 @@
               </div>
             `;
           }).join('');
+
+      const excludedBannerHtml = excludedList.length > 0 ? `
+        <button onclick="openExcludedRestoreModal('${state.selectedDate}')" class="w-full py-2.5 px-3.5 rounded-2xl bg-gray-100 hover:bg-gray-200/80 text-gray-600 text-xs font-semibold flex items-center justify-between transition">
+          <span>🙈 이 날 제외(숨김)된 고정 일정 ${excludedList.length}건</span>
+          <span class="text-blue-600 font-bold">보기 · 복원 →</span>
+        </button>
+      ` : '';
 
       return `
         <div class="bg-white px-4 pt-3 pb-4 border-b border-gray-100">
@@ -1044,7 +1188,7 @@
           </div>
           <div class="inline-flex items-center gap-1.5 bg-blue-50 text-blue-700 text-xs font-semibold px-3 py-1.5 rounded-full">
             <span>🚗</span>
-            <span>${summaryText}</span>
+            <span>${escapeHtml(summaryText)}</span>
           </div>
         </div>
 
@@ -1053,12 +1197,13 @@
             <div class="flex items-start gap-2 min-w-0">
               <span class="text-sm leading-5">📌</span>
               <p class="text-xs font-medium leading-5 ${log.dailyNote ? 'text-amber-950' : 'text-amber-700/70'}">
-                ${log.dailyNote || '오늘의 특이사항이나 준비물을 메모해 보세요 (탭해서 편집)'}
+                ${escapeHtml(log.dailyNote) || '오늘의 특이사항이나 준비물을 메모해 보세요 (탭해서 편집)'}
               </p>
             </div>
             <span class="text-[11px] font-semibold text-amber-600 shrink-0 mt-0.5">편집</span>
           </div>
           <div class="pt-1">${cardsHtml}</div>
+          ${excludedBannerHtml}
         </div>
       `;
     }
@@ -1067,7 +1212,7 @@
       const log = (state.data.dailyLogs && state.data.dailyLogs[state.selectedDate]) || { dailyNote: '' };
       openModal(`
         <h3 class="text-base font-bold text-gray-900 mb-3">📌 오늘의 메모 (${state.selectedDate})</h3>
-        <textarea id="daily-note-input" rows="3" placeholder="예: 미술 앞치마 챙기기, 아빠 야근으로 할머니 픽업" class="w-full rounded-xl border border-gray-200 p-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 mb-4">${log.dailyNote || ''}</textarea>
+        <textarea id="daily-note-input" rows="3" placeholder="예: 미술 앞치마 챙기기, 아빠 야근으로 할머니 픽업" class="w-full rounded-xl border border-gray-200 p-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 mb-4">${escapeHtml(log.dailyNote || '')}</textarea>
         <div class="flex gap-2">
           <button onclick="closeModal()" class="flex-1 py-3 rounded-xl bg-gray-100 text-gray-700 text-sm font-semibold">취소</button>
           <button onclick="saveDailyNote()" class="flex-1 py-3 rounded-xl bg-blue-600 text-white text-sm font-semibold">저장</button>
@@ -1085,56 +1230,185 @@
       }, '오늘의 메모가 저장되었습니다.');
     }
 
-    function openDailyOverrideModal(templateId, targetDate = state.selectedDate) {
+    // ★ v5: 고정 일정 '이 날만 수정' (완전 분리 편집 모달: 이름/시간/색상/등원/하원/메모 + 이 날만 제외 + 원래대로 복원)
+    function openDailyEditModal(templateId, targetDate = state.selectedDate) {
       const tpl = state.data.weeklyTemplates.find(t => t.id === templateId);
       if (!tpl) return;
       const log = (state.data.dailyLogs && state.data.dailyLogs[targetDate]) || { overrides: {} };
       const ov = (log.overrides && log.overrides[templateId]) || {};
-      const curGoing = ov.goingAssigneeId || tpl.going.assigneeId;
-      const curReturning = ov.returningAssigneeId || tpl.returning.assigneeId;
-      const optionsHtml = (sel) => state.data.assignees.map(a => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${a.name}</option>`).join('');
+
+      const cur = {
+        title: ov.title || tpl.title,
+        startTime: ov.startTime || tpl.startTime,
+        endTime: ov.endTime || tpl.endTime,
+        colorId: ov.colorId || tpl.colorId,
+        goingShort: ov.goingLocationShort || tpl.going.locationShort,
+        goingFull: ov.goingLocationFull !== undefined ? ov.goingLocationFull : (tpl.going.locationFull || ''),
+        goingAsg: ov.goingAssigneeId || tpl.going.assigneeId,
+        returningShort: ov.returningLocationShort || tpl.returning.locationShort,
+        returningFull: ov.returningLocationFull !== undefined ? ov.returningLocationFull : (tpl.returning.locationFull || ''),
+        returningAsg: ov.returningAssigneeId || tpl.returning.assigneeId,
+        note: ov.note || ''
+      };
+
+      const assigneeOpts = (sel) => state.data.assignees.map(a => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${escapeHtml(a.name)}</option>`).join('');
 
       openModal(`
-        <div class="mb-4">
-          <span class="text-[11px] font-bold text-amber-600 bg-amber-50 px-2 py-0.5 rounded-full">${targetDate} 하루만 적용</span>
-          <h3 class="text-base font-bold text-gray-900 mt-1.5">${tpl.title} 담당자 변경</h3>
-          <p class="text-xs text-gray-500 mt-0.5">고정 주간 시간표는 유지되고, 이 날짜 일정만 변경됩니다.</p>
+        <div class="mb-3">
+          <span class="text-[11px] font-bold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full">📌 ${targetDate} 하루만 따로 수정</span>
+          <h3 class="text-base font-bold text-gray-900 mt-1.5">'${escapeHtml(tpl.title)}' 당일 개별 편집</h3>
+          <p class="text-[11px] text-gray-500 mt-0.5">매주 반복되는 고정 시간표는 건드리지 않고, 이 날짜만 독립적으로 바뀝니다.</p>
         </div>
-        <div class="space-y-3 mb-5">
+
+        <div class="space-y-3 text-xs mb-4">
           <div>
-            <label class="block text-xs font-semibold text-gray-600 mb-1">↑ 등원 담당 (${tpl.going.locationShort})</label>
-            <select id="ov-going" class="w-full rounded-xl border border-gray-200 p-2.5 text-sm bg-white">${optionsHtml(curGoing)}</select>
+            <label class="block font-semibold text-gray-600 mb-1">일정 이름</label>
+            <input id="de-title" type="text" value="${escapeHtml(cur.title)}" class="w-full rounded-xl border border-gray-200 p-2.5 text-sm" />
           </div>
+
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="block font-semibold text-gray-600 mb-1">시작 시각</label>
+              <input id="de-start" type="time" value="${cur.startTime}" class="w-full rounded-xl border border-gray-200 p-2.5 text-sm" />
+            </div>
+            <div>
+              <label class="block font-semibold text-gray-600 mb-1">종료 시각</label>
+              <input id="de-end" type="time" value="${cur.endTime}" class="w-full rounded-xl border border-gray-200 p-2.5 text-sm" />
+            </div>
+          </div>
+
           <div>
-            <label class="block text-xs font-semibold text-gray-600 mb-1">↓ 하원 픽업 담당 (${tpl.returning.locationShort})</label>
-            <select id="ov-returning" class="w-full rounded-xl border border-gray-200 p-2.5 text-sm bg-white">${optionsHtml(curReturning)}</select>
+            <label class="block font-semibold text-gray-600 mb-1.5">색상</label>
+            <div class="grid grid-cols-4 gap-1.5">
+              ${COLOR_PRESETS.map(c => `
+                <label class="cursor-pointer">
+                  <input type="radio" name="de-color" value="${c.id}" ${cur.colorId === c.id ? 'checked' : ''} class="peer hidden" />
+                  <span class="block text-center py-1.5 rounded-lg text-[11px] font-bold border-2 border-transparent peer-checked:border-gray-900" style="background:${c.bg}; color:${c.text};">${c.name}</span>
+                </label>
+              `).join('')}
+            </div>
+          </div>
+
+          <div class="bg-gray-50 rounded-xl p-3 space-y-2">
+            <div class="font-bold text-gray-700">↑ 등원 이동 (이 날만)</div>
+            <div class="grid grid-cols-2 gap-2">
+              <input id="de-g-short" type="text" value="${escapeHtml(cur.goingShort)}" placeholder="짧은 위치" class="rounded-lg border border-gray-200 p-2 bg-white" />
+              <select id="de-g-asg" class="rounded-lg border border-gray-200 p-2 bg-white">${assigneeOpts(cur.goingAsg)}</select>
+            </div>
+            <input id="de-g-full" type="text" value="${escapeHtml(cur.goingFull)}" placeholder="상세 위치 메모" class="w-full rounded-lg border border-gray-200 p-2 bg-white" />
+          </div>
+
+          <div class="bg-blue-50/60 rounded-xl p-3 space-y-2">
+            <div class="font-bold text-blue-700">↓ 하원 픽업 (이 날만)</div>
+            <div class="grid grid-cols-2 gap-2">
+              <input id="de-r-short" type="text" value="${escapeHtml(cur.returningShort)}" placeholder="짧은 위치" class="rounded-lg border border-gray-200 p-2 bg-white" />
+              <select id="de-r-asg" class="rounded-lg border border-gray-200 p-2 bg-white">${assigneeOpts(cur.returningAsg)}</select>
+            </div>
+            <input id="de-r-full" type="text" value="${escapeHtml(cur.returningFull)}" placeholder="상세 픽업 메모" class="w-full rounded-lg border border-gray-200 p-2 bg-white" />
+          </div>
+
+          <div>
+            <label class="block font-semibold text-gray-600 mb-1">이 날만의 일정 메모 (선택)</label>
+            <input id="de-note" type="text" value="${escapeHtml(cur.note)}" placeholder="예: 보강 수업으로 30분 연장됨, 2층 대기실 픽업" class="w-full rounded-xl border border-gray-200 p-2.5" />
           </div>
         </div>
+
+        <div class="grid grid-cols-2 gap-2 mb-2.5">
+          <button onclick="excludeTemplateForDate('${templateId}', '${targetDate}')" class="py-2.5 rounded-xl bg-red-50 text-red-600 text-xs font-bold">🙈 이 날만 제외(숨김)</button>
+          <button onclick="resetDailyOverride('${templateId}', '${targetDate}')" class="py-2.5 rounded-xl bg-gray-100 text-gray-600 text-xs font-bold">↩️ 원래 고정일정 복원</button>
+        </div>
+
         <div class="flex gap-2">
-          <button onclick="resetDailyOverride('${templateId}', '${targetDate}')" class="px-4 py-3 rounded-xl bg-gray-100 text-gray-600 text-xs font-semibold">원래대로</button>
-          <button onclick="saveDailyOverride('${templateId}', '${targetDate}')" class="flex-1 py-3 rounded-xl bg-blue-600 text-white text-sm font-semibold">이 날만 변경 저장</button>
+          <button onclick="closeModal()" class="flex-1 py-3 rounded-xl bg-gray-100 text-gray-700 text-sm font-semibold">취소</button>
+          <button onclick="saveDailyEdit('${templateId}', '${targetDate}')" class="flex-1 py-3 rounded-xl bg-blue-600 text-white text-sm font-semibold">이 날만 저장</button>
         </div>
       `);
     }
 
-    function saveDailyOverride(templateId, targetDate) {
-      const g = document.getElementById('ov-going').value;
-      const r = document.getElementById('ov-returning').value;
+    function saveDailyEdit(templateId, targetDate) {
+      const title = document.getElementById('de-title').value.trim();
+      const startTime = document.getElementById('de-start').value;
+      const endTime = document.getElementById('de-end').value;
+      const colorId = document.querySelector('input[name="de-color"]:checked').value;
+      const gShort = document.getElementById('de-g-short').value.trim() || '이동';
+      const gFull = document.getElementById('de-g-full').value.trim();
+      const gAsg = document.getElementById('de-g-asg').value;
+      const rShort = document.getElementById('de-r-short').value.trim() || '픽업';
+      const rFull = document.getElementById('de-r-full').value.trim();
+      const rAsg = document.getElementById('de-r-asg').value;
+      const note = document.getElementById('de-note').value.trim();
+
+      if (!title) { alert('일정 이름을 입력해 주세요.'); return; }
+      if (timeToMinutes(endTime) <= timeToMinutes(startTime)) { alert('종료 시각은 시작 시각보다 늦어야 합니다.'); return; }
+
       closeModal();
       mutateData((d) => {
         const tpl = (d.weeklyTemplates || []).find(t => t.id === templateId);
         if (!tpl) return;
         const log = ensureDailyLogOn(d, targetDate);
         const prev = log.overrides[templateId] || {};
-        const next = { ...prev };
-        if (g !== tpl.going.assigneeId) next.goingAssigneeId = g; else delete next.goingAssigneeId;
-        if (r !== tpl.returning.assigneeId) next.returningAssigneeId = r; else delete next.returningAssigneeId;
-        if (!next.goingAssigneeId && !next.returningAssigneeId && !next.isCanceled) {
-          delete log.overrides[templateId];
-        } else {
-          log.overrides[templateId] = next;
+        const next = {};
+        if (prev.isCanceled) next.isCanceled = true;
+        if (title !== tpl.title) next.title = title;
+        if (startTime !== tpl.startTime) next.startTime = startTime;
+        if (endTime !== tpl.endTime) next.endTime = endTime;
+        if (colorId !== tpl.colorId) next.colorId = colorId;
+        if (gShort !== tpl.going.locationShort) next.goingLocationShort = gShort;
+        if (gFull !== (tpl.going.locationFull || '')) next.goingLocationFull = gFull;
+        if (gAsg !== tpl.going.assigneeId) next.goingAssigneeId = gAsg;
+        if (rShort !== tpl.returning.locationShort) next.returningLocationShort = rShort;
+        if (rFull !== (tpl.returning.locationFull || '')) next.returningLocationFull = rFull;
+        if (rAsg !== tpl.returning.assigneeId) next.returningAssigneeId = rAsg;
+        if (note) next.note = note;
+
+        if (!hasAnyOverride(next)) delete log.overrides[templateId];
+        else log.overrides[templateId] = next;
+      }, `${targetDate.slice(5)} 일정만 개별 수정되었습니다.`);
+    }
+
+    // ★ v5: '이 날만 제외(완전 숨김)' 처리
+    function excludeTemplateForDate(templateId, targetDate) {
+      const tpl = state.data.weeklyTemplates.find(t => t.id === templateId);
+      const name = tpl ? tpl.title : '이 일정';
+      if (!confirm(`${targetDate} 하루만 '${name}' 일정을 시간표에서 완전히 제외(숨김)할까요?\n(일간 화면 하단에서 언제든 다시 복원할 수 있습니다)`)) return;
+      closeModal();
+      mutateData((d) => {
+        const log = ensureDailyLogOn(d, targetDate);
+        log.overrides[templateId] = { isExcluded: true };
+      }, `${targetDate.slice(5)} '${name}' 일정이 제외되었습니다.`);
+    }
+
+    function openExcludedRestoreModal(targetDate) {
+      const list = getExcludedTemplatesForDate(targetDate);
+      if (list.length === 0) { closeModal(); return; }
+      const itemsHtml = list.map(t => {
+        const c = getColorPreset(t.colorId);
+        return `
+          <div class="flex items-center justify-between p-3 rounded-2xl bg-gray-50 border border-gray-100 mb-2">
+            <div>
+              <span class="px-2 py-0.5 rounded text-xs font-bold" style="background:${c.bg}; color:${c.text};">${escapeHtml(t.title)}</span>
+              <div class="text-[11px] text-gray-500 mt-1">${t.startTime} - ${t.endTime}</div>
+            </div>
+            <button onclick="restoreExcludedTemplate('${t.id}', '${targetDate}')" class="text-xs font-bold bg-blue-600 text-white px-3 py-2 rounded-xl">복원하기</button>
+          </div>
+        `;
+      }).join('');
+
+      openModal(`
+        <h3 class="text-base font-bold text-gray-900 mb-1">🙈 제외(숨김)된 고정 일정 (${targetDate})</h3>
+        <p class="text-xs text-gray-500 mb-4">복원하기를 누르면 이 날짜 시간표에 다시 표시됩니다.</p>
+        <div>${itemsHtml}</div>
+        <button onclick="closeModal()" class="w-full mt-2 py-3 rounded-xl bg-gray-100 text-gray-700 text-sm font-semibold">닫기</button>
+      `);
+    }
+
+    function restoreExcludedTemplate(templateId, targetDate) {
+      closeModal();
+      mutateData((d) => {
+        if (d.dailyLogs && d.dailyLogs[targetDate] && d.dailyLogs[targetDate].overrides) {
+          delete d.dailyLogs[targetDate].overrides[templateId];
         }
-      }, '해당 날짜의 담당자가 변경되었습니다.');
+      }, '제외했던 고정 일정이 다시 복원되었습니다.');
     }
 
     function resetDailyOverride(templateId, targetDate) {
@@ -1143,7 +1417,7 @@
         if (d.dailyLogs && d.dailyLogs[targetDate] && d.dailyLogs[targetDate].overrides) {
           delete d.dailyLogs[targetDate].overrides[templateId];
         }
-      }, '기본 시간표 담당자로 복원되었습니다.');
+      }, '매주 기본 고정 일정으로 복원되었습니다.');
     }
 
     function toggleDailyCancel(templateId, targetDate = state.selectedDate) {
@@ -1152,10 +1426,10 @@
         const log = ensureDailyLogOn(d, targetDate);
         const prev = log.overrides[templateId] || {};
         nextState = !prev.isCanceled;
-        log.overrides[templateId] = { ...prev, isCanceled: nextState };
-        if (!nextState && !prev.goingAssigneeId && !prev.returningAssigneeId) {
-          delete log.overrides[templateId];
-        }
+        const next = { ...prev };
+        if (nextState) next.isCanceled = true; else delete next.isCanceled;
+        if (!hasAnyOverride(next)) delete log.overrides[templateId];
+        else log.overrides[templateId] = next;
       }, '');
       showToast(nextState ? '해당 날짜 휴원으로 표시했습니다.' : '휴원 표시를 해제했습니다.');
     }
@@ -1200,10 +1474,6 @@
       });
     }
 
-    function escapeJsStr(str) {
-      return String(str || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-    }
-
     function renderWeeklyView() {
       const totalHours = END_HOUR - START_HOUR;
       const gridHeight = totalHours * HOUR_HEIGHT;
@@ -1213,7 +1483,6 @@
       baseMonday.setDate(baseMonday.getDate() + state.weeklyOffset * 7);
       const weekInfo = getMonthWeekLabel(baseMonday);
 
-      // ★ 월~일 7일 생성 (Mon=1 .. Sat=6, Sun=0)
       const weekDays = [];
       for (let i = 0; i < 7; i++) {
         const dt = new Date(baseMonday);
@@ -1234,7 +1503,7 @@
         return `
           <button onclick="setWeeklyFilter('${a.id}')" class="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition ${active ? 'bg-blue-600 text-white shadow-sm' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}">
             ${a.dotColor && !active ? `<span class="dot" style="background:${a.dotColor}"></span>` : ''}
-            ${a.name}
+            ${escapeHtml(a.name)}
           </button>
         `;
       }).join('');
@@ -1246,7 +1515,6 @@
         timeLabelsHtml += `<div class="absolute right-1.5 text-[10px] font-medium text-gray-400 -translate-y-1/2" style="top:${top}px">${String(h).padStart(2, '0')}:00</div>`;
         if (h < END_HOUR) {
           gridLinesHtml += `<div class="absolute left-0 right-0 border-t border-gray-100 pointer-events-none" style="top:${top}px"></div>`;
-          // 30분 보조선
           gridLinesHtml += `<div class="absolute left-0 right-0 border-t border-dashed border-gray-100/80 pointer-events-none" style="top:${top + HOUR_HEIGHT / 2}px"></div>`;
         }
       }
@@ -1302,23 +1570,23 @@
                  style="top:${topPx}px; height:${heightPx}px; left:${leftPx}px; right:2px; z-index:${zIdx}; background-color:${color.bg}; border-color:${t.isOverridden ? '#F59E0B' : color.border}; opacity:${opacityVal}; ${extraStyle}">
               <!-- 상단: 등원 -->
               <div class="grid-block-strip border-b border-black/5">
-                <span class="truncate">↑${t.going.locationShort}</span>
+                <span class="truncate">↑${escapeHtml(t.going.locationShort)}</span>
                 <span class="inline-flex items-center gap-0.5 shrink-0 font-bold text-gray-800">
-                  <span class="dot" style="background:${gAsg.dotColor}"></span>${gAsg.name}
+                  <span class="dot" style="background:${gAsg.dotColor}"></span>${escapeHtml(gAsg.name)}
                 </span>
               </div>
               <!-- 중앙: 활동명 -->
               <div class="relative flex-1 flex items-center justify-center px-0.5 min-h-[16px]">
-                <div class="grid-block-title ${t.isCanceled ? 'line-through' : ''}" style="color:${color.text};">${t.title}</div>
+                <div class="grid-block-title ${t.isCanceled ? 'line-through' : ''}" style="color:${color.text};">${escapeHtml(t.title)}</div>
                 ${item.isOverlapped ? `<span class="absolute top-0 right-0.5 text-[7px] font-extrabold bg-rose-500 text-white px-1 rounded leading-tight">겹침${item.clusterSize}</span>` : ''}
                 ${!item.isOverlapped && t.source === 'adhoc' ? `<span class="absolute top-0 right-0.5 text-[7px] font-bold bg-emerald-600 text-white px-1 rounded leading-tight">임시</span>` : ''}
                 ${!item.isOverlapped && t.isOverridden && !t.isCanceled ? `<span class="absolute top-0 right-0.5 text-[7px] font-bold bg-amber-500 text-white px-1 rounded leading-tight">변경</span>` : ''}
               </div>
               <!-- 하단: 하원 -->
               <div class="grid-block-strip border-t border-black/5">
-                <span class="truncate">↓${t.returning.locationShort}</span>
+                <span class="truncate">↓${escapeHtml(t.returning.locationShort)}</span>
                 <span class="inline-flex items-center gap-0.5 shrink-0 font-bold text-gray-900">
-                  <span class="dot" style="background:${rAsg.dotColor}"></span>${rAsg.name}
+                  <span class="dot" style="background:${rAsg.dotColor}"></span>${escapeHtml(rAsg.name)}
                 </span>
               </div>
               <!-- 종료 시간 리사이즈 핸들 -->
@@ -1345,7 +1613,7 @@
 
       const summaryParts = state.data.assignees
         .filter(a => a.category === 'family')
-        .map(a => `<span class="inline-flex items-center gap-1"><span class="dot" style="background:${a.dotColor}"></span>${a.name} <strong>${familyCounts[a.id] || 0}</strong></span>`);
+        .map(a => `<span class="inline-flex items-center gap-1"><span class="dot" style="background:${a.dotColor}"></span>${escapeHtml(a.name)} <strong>${familyCounts[a.id] || 0}</strong></span>`);
 
       return `
         <div class="bg-white px-4 pt-3 pb-3 border-b border-gray-100">
@@ -1378,26 +1646,25 @@
           ${outOfRangeCount > 0 ? `<div class="mt-2 text-[11px] text-amber-700 bg-amber-50 rounded-lg px-2.5 py-1.5">08:00~21:00 시간 밖 일정이 ${outOfRangeCount}건 있습니다. 일간 탭에서 확인하세요.</div>` : ''}
         </div>
 
-        <!-- 월~일 7열 스크롤 래퍼 (넓은 화면에서는 한눈에, 좁은 화면에서는 부드럽게 가로 스크롤) -->
+        <!-- 월~일 7열 스크롤 래퍼 -->
         <div class="bg-white overflow-x-auto no-scrollbar border-b border-gray-100">
           <div class="min-w-[500px]">
-            <!-- 요일 + 실제 날짜 헤더 -->
             <div class="bg-white border-b border-gray-200 flex">
               <div class="w-11 shrink-0 sticky left-0 z-20 bg-white border-r border-gray-100"></div>
               ${weekDays.map(wd => {
                 const dayColor = wd.isToday
                   ? 'text-blue-600'
                   : (wd.isSun ? 'text-red-500' : (wd.isSat ? 'text-blue-500' : 'text-gray-700'));
+                const excCnt = getExcludedTemplatesForDate(wd.dateKey).length;
                 return `
                   <div onclick="state.selectedDate='${wd.dateKey}'; switchTab('daily');" class="flex-1 text-center py-1.5 cursor-pointer ${wd.isToday ? 'bg-blue-50/70' : 'hover:bg-gray-50'}">
                     <div class="text-xs font-bold ${dayColor}">${DAY_NAMES[wd.dow]}</div>
-                    <div class="text-[10px] font-semibold ${wd.isToday ? 'text-blue-600' : 'text-gray-400'}">${wd.dayNum}일</div>
+                    <div class="text-[10px] font-semibold ${wd.isToday ? 'text-blue-600' : 'text-gray-400'}">${wd.dayNum}일${excCnt > 0 ? '·🙈' : ''}</div>
                   </div>
                 `;
               }).join('')}
             </div>
 
-            <!-- 시간표 그리드 (08:00~21:00) -->
             <div class="bg-white flex relative pt-2 pb-4 pr-1">
               <div class="w-11 shrink-0 sticky left-0 z-20 bg-white border-r border-gray-100 relative" style="height:${gridHeight}px">${timeLabelsHtml}</div>
               <div class="flex-1 flex relative">${gridLinesHtml}${columnsHtml}</div>
@@ -1455,12 +1722,12 @@
           <button onclick="${clickHandler}" class="w-full text-left p-3.5 rounded-2xl border transition hover:brightness-95 mb-2.5"
                   style="background:${color.bg}; border-color:${color.border};">
             <div class="flex items-center justify-between mb-1">
-              <span class="text-sm font-extrabold" style="color:${color.text};">${ev.title}</span>
+              <span class="text-sm font-extrabold" style="color:${color.text};">${escapeHtml(ev.title)}</span>
               <span class="text-xs font-bold text-gray-700">${ev.startTime} - ${ev.endTime}</span>
             </div>
             <div class="text-[11px] text-gray-700 flex items-center justify-between">
-              <span>↑ ${ev.going.locationShort}(${gAsg.name})</span>
-              <span>↓ ${ev.returning.locationShort}(<b>${rAsg.name}</b>)</span>
+              <span>↑ ${escapeHtml(ev.going.locationShort)}(${escapeHtml(gAsg.name)})</span>
+              <span>↓ ${escapeHtml(ev.returning.locationShort)}(<b>${escapeHtml(rAsg.name)}</b>)</span>
             </div>
           </button>
         `;
@@ -1487,15 +1754,15 @@
       openModal(`
         <div class="flex items-center justify-between mb-3">
           <div class="flex items-center gap-2">
-            <span class="px-2.5 py-1 rounded-lg text-sm font-extrabold" style="background:${color.bg}; color:${color.text};">${ev.title}</span>
+            <span class="px-2.5 py-1 rounded-lg text-sm font-extrabold" style="background:${color.bg}; color:${color.text};">${escapeHtml(ev.title)}</span>
             <span class="text-xs font-bold bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded-full">임시 일정</span>
           </div>
           <span class="text-xs font-bold text-gray-700">${ev.startTime} - ${ev.endTime}</span>
         </div>
         <div class="bg-gray-50 rounded-2xl p-3.5 mb-4 text-xs space-y-1.5">
           <div><span class="text-gray-400 font-bold">날짜:</span> ${dateKey}</div>
-          <div><span class="text-gray-400 font-bold">위치:</span> ${ev.returning.locationFull || ev.returning.locationShort}</div>
-          <div><span class="text-gray-400 font-bold">담당자:</span> ${rAsg.name}</div>
+          <div><span class="text-gray-400 font-bold">위치:</span> ${escapeHtml(ev.returning.locationFull || ev.returning.locationShort)}</div>
+          <div><span class="text-gray-400 font-bold">담당자:</span> ${escapeHtml(rAsg.name)}</div>
         </div>
         <div class="flex gap-2">
           <button onclick="deleteAdhocEvent('${ev.id}', '${dateKey}')" class="flex-1 py-3 rounded-xl bg-red-50 text-red-600 text-sm font-bold">삭제</button>
@@ -1505,62 +1772,88 @@
     }
 
     function openTemplateDetailModal(templateId, contextDateKey = null) {
-      const t = state.data.weeklyTemplates.find(x => x.id === templateId);
-      if (!t) return;
-      const color = getColorPreset(t.colorId);
-      const gAsg = getAssignee(t.going.assigneeId);
-      const rAsg = getAssignee(t.returning.assigneeId);
-      const orderedDays = WEEK_DOW_ORDER.filter(d => t.daysOfWeek.includes(d));
+      const tpl = state.data.weeklyTemplates.find(x => x.id === templateId);
+      if (!tpl) return;
+
+      // contextDateKey가 있으면 그날의 개별 수정(override)이 반영된 내용을 표시
+      let effective = {
+        ...tpl,
+        isOverridden: false,
+        isCanceled: false,
+        overrideNote: ''
+      };
+      if (contextDateKey) {
+        const dayEv = getEventsForDate(contextDateKey).find(e => e.source === 'template' && e.id === templateId);
+        if (dayEv) effective = dayEv;
+      }
+
+      const color = getColorPreset(effective.colorId);
+      const gAsg = getAssignee(effective.going.assigneeId);
+      const rAsg = getAssignee(effective.returning.assigneeId);
+      const orderedDays = WEEK_DOW_ORDER.filter(d => tpl.daysOfWeek.includes(d));
       const daysStr = orderedDays.map(d => DAY_NAMES[d]).join('·');
+      const shortDate = contextDateKey ? contextDateKey.slice(5) : '';
 
       openModal(`
         <div class="flex items-center justify-between mb-3">
-          <div class="flex items-center gap-2">
-            <span class="px-2.5 py-1 rounded-lg text-sm font-extrabold" style="background:${color.bg}; color:${color.text};">${t.title}</span>
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="px-2.5 py-1 rounded-lg text-sm font-extrabold" style="background:${color.bg}; color:${color.text};">${escapeHtml(effective.title)}</span>
             <span class="text-xs font-semibold text-gray-500">매주 ${daysStr}</span>
+            ${effective.isOverridden && !effective.isCanceled ? `<span class="text-[10px] font-bold bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full">${shortDate} 개별수정됨</span>` : ''}
+            ${effective.isCanceled ? `<span class="text-[10px] font-bold bg-gray-200 text-gray-600 px-2 py-0.5 rounded-full">${shortDate} 휴원</span>` : ''}
           </div>
-          <span class="text-xs font-bold text-gray-700">${t.startTime} - ${t.endTime}</span>
+          <span class="text-xs font-bold text-gray-700 shrink-0">${effective.startTime} - ${effective.endTime}</span>
         </div>
+
         <div class="space-y-2.5 bg-gray-50 rounded-2xl p-3.5 mb-4 text-xs">
           <div>
-            <div class="text-[11px] font-bold text-gray-400 mb-0.5">↑ 등원 이동 (기본)</div>
-            <div class="flex items-center justify-between">
-              <span class="font-semibold text-gray-800">${t.going.locationFull || t.going.locationShort} <span class="text-gray-400">(${t.going.locationShort})</span></span>
-              <span class="inline-flex items-center gap-1 bg-white px-2 py-0.5 rounded-full border border-gray-200 font-semibold">
-                <span class="dot" style="background:${gAsg.dotColor}"></span>${gAsg.name}
+            <div class="text-[11px] font-bold text-gray-400 mb-0.5">↑ 등원 이동</div>
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-semibold text-gray-800">${escapeHtml(effective.going.locationFull || effective.going.locationShort)} <span class="text-gray-400">(${escapeHtml(effective.going.locationShort)})</span></span>
+              <span class="inline-flex items-center gap-1 bg-white px-2 py-0.5 rounded-full border border-gray-200 font-semibold shrink-0">
+                <span class="dot" style="background:${gAsg.dotColor}"></span>${escapeHtml(gAsg.name)}
               </span>
             </div>
           </div>
           <div class="border-t border-gray-200/70 pt-2.5">
-            <div class="text-[11px] font-bold text-blue-500 mb-0.5">↓ 하원 픽업 (기본)</div>
-            <div class="flex items-center justify-between">
-              <span class="font-semibold text-gray-800">${t.returning.locationFull || t.returning.locationShort} <span class="text-gray-400">(${t.returning.locationShort})</span></span>
-              <span class="inline-flex items-center gap-1 bg-white px-2 py-0.5 rounded-full border border-gray-200 font-bold">
-                <span class="dot" style="background:${rAsg.dotColor}"></span>${rAsg.name}
+            <div class="text-[11px] font-bold text-blue-500 mb-0.5">↓ 하원 픽업</div>
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-semibold text-gray-800">${escapeHtml(effective.returning.locationFull || effective.returning.locationShort)} <span class="text-gray-400">(${escapeHtml(effective.returning.locationShort)})</span></span>
+              <span class="inline-flex items-center gap-1 bg-white px-2 py-0.5 rounded-full border border-gray-200 font-bold shrink-0">
+                <span class="dot" style="background:${rAsg.dotColor}"></span>${escapeHtml(rAsg.name)}
               </span>
             </div>
           </div>
-          ${t.contactPhone ? `
+          ${effective.overrideNote ? `
+            <div class="border-t border-gray-200/70 pt-2.5 text-amber-800 font-medium">
+              📝 ${escapeHtml(effective.overrideNote)}
+            </div>
+          ` : ''}
+          ${tpl.contactPhone ? `
             <div class="border-t border-gray-200/70 pt-2.5 flex items-center justify-between">
               <div>
                 <div class="text-[11px] font-bold text-gray-400">연락처</div>
-                <div class="font-semibold text-gray-700">${t.contactName || '학원/기사님'} · ${t.contactPhone}</div>
+                <div class="font-semibold text-gray-700">${escapeHtml(tpl.contactName || '학원/기사님')} · ${escapeHtml(tpl.contactPhone)}</div>
               </div>
-              <a href="tel:${t.contactPhone}" class="bg-blue-600 text-white text-xs font-semibold px-3 py-1.5 rounded-lg">전화 걸기</a>
+              <a href="tel:${tpl.contactPhone}" class="bg-blue-600 text-white text-xs font-semibold px-3 py-1.5 rounded-lg">전화 걸기</a>
             </div>
           ` : ''}
         </div>
 
         ${contextDateKey ? `
-          <div class="grid grid-cols-2 gap-2 mb-2.5">
-            <button onclick="openDailyOverrideModal('${t.id}', '${contextDateKey}')" class="py-2.5 rounded-xl bg-amber-50 text-amber-800 text-xs font-bold">${contextDateKey.slice(5)}만 담당자 변경</button>
-            <button onclick="toggleDailyCancel('${t.id}', '${contextDateKey}'); closeModal();" class="py-2.5 rounded-xl bg-gray-100 text-gray-700 text-xs font-bold">${contextDateKey.slice(5)} 휴원 토글</button>
+          <div class="mb-3">
+            <div class="text-[11px] font-bold text-gray-400 mb-1.5">📌 ${shortDate} 하루만 관리</div>
+            <div class="grid grid-cols-3 gap-1.5">
+              <button onclick="openDailyEditModal('${tpl.id}', '${contextDateKey}')" class="py-2.5 px-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-bold">이 날만 수정</button>
+              <button onclick="toggleDailyCancel('${tpl.id}', '${contextDateKey}'); closeModal();" class="py-2.5 px-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-bold">${effective.isCanceled ? '휴원 취소' : '오늘 휴원'}</button>
+              <button onclick="excludeTemplateForDate('${tpl.id}', '${contextDateKey}')" class="py-2.5 px-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold">이 날 제외</button>
+            </div>
           </div>
         ` : ''}
 
-        <div class="flex gap-2">
-          <button onclick="deleteTemplate('${t.id}')" class="px-4 py-3 rounded-xl bg-red-50 text-red-600 text-xs font-bold">삭제</button>
-          <button onclick="openTemplateFormModal('${t.id}')" class="flex-1 py-3 rounded-xl bg-gray-900 text-white text-sm font-semibold">매주 고정 일정 수정</button>
+        <div class="border-t border-gray-100 pt-3 flex gap-2">
+          <button onclick="deleteTemplate('${tpl.id}')" class="px-4 py-3 rounded-xl bg-red-50 text-red-600 text-xs font-bold">전체 삭제</button>
+          <button onclick="openTemplateFormModal('${tpl.id}')" class="flex-1 py-3 rounded-xl bg-gray-900 text-white text-sm font-semibold">매주 고정 일정 수정</button>
         </div>
       `);
     }
@@ -1596,8 +1889,8 @@
 
       const filters = [
         { id: 'all', label: '전체' },
-        { id: 'override', label: '픽업 변경' },
-        { id: 'cancel', label: '휴원' },
+        { id: 'override', label: '일정·픽업 변경' },
+        { id: 'cancel', label: '휴원·제외' },
         { id: 'adhoc', label: '행사·병원' },
         { id: 'note', label: '메모' }
       ];
@@ -1617,23 +1910,30 @@
           if (state.monthlyFilter === 'all' || state.monthlyFilter === 'adhoc') {
             (log.adhocEvents || []).forEach(ev => {
               const c = getColorPreset(ev.colorId);
-              badges.push(`<div class="truncate text-[9px] font-bold px-1 py-0.5 rounded" style="background:${c.bg}; color:${c.text};">${ev.title}</div>`);
+              badges.push(`<div class="truncate text-[9px] font-bold px-1 py-0.5 rounded" style="background:${c.bg}; color:${c.text};">${escapeHtml(ev.title)}</div>`);
             });
           }
           Object.entries(log.overrides || {}).forEach(([tplId, ov]) => {
             const tpl = state.data.weeklyTemplates.find(t => t.id === tplId);
-            const title = tpl ? tpl.title : '일정';
-            if (ov.isCanceled && (state.monthlyFilter === 'all' || state.monthlyFilter === 'cancel')) {
-              badges.push(`<div class="truncate text-[9px] font-bold px-1 py-0.5 rounded bg-gray-200 text-gray-600">${title} 휴원</div>`);
-            } else if ((ov.returningAssigneeId || ov.goingAssigneeId) && (state.monthlyFilter === 'all' || state.monthlyFilter === 'override')) {
-              const label = ov.returningAssigneeId
-                ? `${getAssignee(ov.returningAssigneeId).name} 픽업`
-                : `${getAssignee(ov.goingAssigneeId).name} 등원`;
-              badges.push(`<div class="truncate text-[9px] font-bold px-1 py-0.5 rounded bg-amber-100 text-amber-800">${label}</div>`);
+            const title = ov.title || (tpl ? tpl.title : '일정');
+            if (ov.isExcluded && (state.monthlyFilter === 'all' || state.monthlyFilter === 'cancel')) {
+              badges.push(`<div class="truncate text-[9px] font-bold px-1 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200/70">${escapeHtml(title)} 제외</div>`);
+            } else if (ov.isCanceled && (state.monthlyFilter === 'all' || state.monthlyFilter === 'cancel')) {
+              badges.push(`<div class="truncate text-[9px] font-bold px-1 py-0.5 rounded bg-gray-200 text-gray-600">${escapeHtml(title)} 휴원</div>`);
+            } else if (hasAnyOverride(ov) && (state.monthlyFilter === 'all' || state.monthlyFilter === 'override')) {
+              let label = `${title} 변경`;
+              if (ov.startTime || ov.endTime) {
+                label = `${title} ${ov.startTime || (tpl ? tpl.startTime : '')}`;
+              } else if (ov.returningAssigneeId) {
+                label = `${getAssignee(ov.returningAssigneeId).name} 픽업`;
+              } else if (ov.goingAssigneeId) {
+                label = `${getAssignee(ov.goingAssigneeId).name} 등원`;
+              }
+              badges.push(`<div class="truncate text-[9px] font-bold px-1 py-0.5 rounded bg-amber-100 text-amber-800">${escapeHtml(label)}</div>`);
             }
           });
           if (log.dailyNote && log.dailyNote.trim() && (state.monthlyFilter === 'all' || state.monthlyFilter === 'note')) {
-            badges.push(`<div class="truncate text-[9px] font-bold px-1 py-0.5 rounded bg-yellow-100 text-yellow-800">📌 ${log.dailyNote.trim()}</div>`);
+            badges.push(`<div class="truncate text-[9px] font-bold px-1 py-0.5 rounded bg-yellow-100 text-yellow-800">📌 ${escapeHtml(log.dailyNote.trim())}</div>`);
           }
         }
 
@@ -1654,6 +1954,7 @@
 
       const selDateObj = parseDateKey(state.selectedDate);
       const selEvents = getEventsForDate(state.selectedDate).filter(e => !e.isCanceled);
+      const selExcluded = getExcludedTemplatesForDate(state.selectedDate);
       const selLog = state.data.dailyLogs && state.data.dailyLogs[state.selectedDate];
       const exceptionCount = (selLog?.adhocEvents?.length || 0)
         + Object.keys(selLog?.overrides || {}).length
@@ -1677,7 +1978,7 @@
             </div>
             <button onclick="state.monthlyYear=new Date().getFullYear(); state.monthlyMonth=new Date().getMonth(); state.selectedDate=formatDateKey(new Date()); render();" class="text-xs font-semibold bg-gray-100 text-gray-600 px-3 py-1.5 rounded-lg">오늘</button>
           </div>
-          <p class="text-[11px] text-gray-400 mb-2">달력에는 평소와 다른 특이사항(픽업 변경·휴원·임시 일정·메모)만 표시됩니다.</p>
+          <p class="text-[11px] text-gray-400 mb-2">달력에는 평소와 다른 특이사항(일정·픽업 변경, 휴원·제외, 임시 일정, 메모)만 표시됩니다.</p>
           <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
             ${filters.map(f => `<button onclick="setMonthlyFilter('${f.id}')" class="shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold ${state.monthlyFilter === f.id ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-600'}">${f.label}</button>`).join('')}
           </div>
@@ -1696,8 +1997,9 @@
               <h2 class="text-sm font-extrabold text-gray-900">${selDateObj.getMonth() + 1}월 ${selDateObj.getDate()}일 (${DAY_NAMES[selDateObj.getDay()]})</h2>
               ${exceptionCount > 0 ? `<span class="text-[11px] font-bold bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full">특이사항 ${exceptionCount}건</span>` : '<span class="text-[11px] font-medium text-gray-400">기본 시간표</span>'}
             </div>
-            <p class="text-xs text-gray-600 leading-relaxed mb-3">${flowSummary}</p>
-            ${selLog?.dailyNote ? `<p class="text-[11px] text-amber-800 bg-amber-50 rounded-lg px-2.5 py-1.5 mb-3">📌 ${selLog.dailyNote}</p>` : ''}
+            <p class="text-xs text-gray-600 leading-relaxed mb-2.5">${escapeHtml(flowSummary)}</p>
+            ${selExcluded.length > 0 ? `<p class="text-[11px] text-rose-700 bg-rose-50 rounded-lg px-2.5 py-1.5 mb-2.5">🙈 제외된 고정 일정: ${escapeHtml(selExcluded.map(x => x.title).join(', '))}</p>` : ''}
+            ${selLog?.dailyNote ? `<p class="text-[11px] text-amber-800 bg-amber-50 rounded-lg px-2.5 py-1.5 mb-3">📌 ${escapeHtml(selLog.dailyNote)}</p>` : ''}
             <button onclick="goDailyFromMonthly('${state.selectedDate}')" class="w-full py-2.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold transition">
               일간 타임라인 상세 보기 →
             </button>
@@ -1715,7 +2017,7 @@
           <div class="flex items-center gap-2.5">
             <span class="w-3.5 h-3.5 rounded-full shrink-0" style="background:${a.dotColor}"></span>
             <div>
-              <div class="text-sm font-bold text-gray-800">${a.name}</div>
+              <div class="text-sm font-bold text-gray-800">${escapeHtml(a.name)}</div>
               <div class="text-[11px] text-gray-400">${catLabels[a.category] || '기타'}</div>
             </div>
           </div>
@@ -1737,8 +2039,8 @@
         : contacts.map(c => `
           <div class="flex items-center justify-between py-2.5 border-b border-gray-100 last:border-0">
             <div>
-              <div class="text-xs font-bold text-gray-800">${c.name} <span class="text-gray-400 font-normal">(${c.title})</span></div>
-              <div class="text-xs text-gray-500">${c.phone}</div>
+              <div class="text-xs font-bold text-gray-800">${escapeHtml(c.name)} <span class="text-gray-400 font-normal">(${escapeHtml(c.title)})</span></div>
+              <div class="text-xs text-gray-500">${escapeHtml(c.phone)}</div>
             </div>
             <a href="tel:${c.phone}" class="text-xs font-semibold bg-blue-50 text-blue-600 px-3 py-1.5 rounded-lg">전화</a>
           </div>
@@ -1755,7 +2057,7 @@
               <div class="flex items-center justify-between py-2 border-b border-gray-100 last:border-0 text-xs">
                 <div>
                   <div class="font-semibold text-gray-700">${ts} · 고정일정 ${s.tplCount}건</div>
-                  <div class="text-[10px] text-gray-400">수정: ${s.updatedBy}</div>
+                  <div class="text-[10px] text-gray-400">수정: ${escapeHtml(s.updatedBy)}</div>
                 </div>
                 <button onclick="restoreAutoSnapshot(${idx})" class="text-[11px] font-bold text-blue-600 bg-blue-50 px-2.5 py-1 rounded-lg">복원</button>
               </div>
@@ -1769,7 +2071,7 @@
           <section class="bg-white rounded-2xl border border-gray-100 p-4 shadow-sm flex items-center justify-between">
             <div>
               <div class="text-xs font-bold text-gray-400">로그인된 가족 계정</div>
-              <div class="text-sm font-bold text-gray-800 mt-0.5">${window.currentUserEmail || '-'}</div>
+              <div class="text-sm font-bold text-gray-800 mt-0.5">${escapeHtml(window.currentUserEmail || '-')}</div>
               ${state.lastUpdatedInfo && state.lastUpdatedInfo.at ? `<div class="text-[10px] text-gray-400 mt-0.5">마지막 동기화: ${new Date(state.lastUpdatedInfo.at).toLocaleString('ko-KR')}</div>` : ''}
             </div>
             <button onclick="window.fbLogout()" class="text-xs font-semibold bg-gray-100 hover:bg-gray-200 text-gray-600 px-3 py-1.5 rounded-lg shrink-0">로그아웃</button>
@@ -1944,14 +2246,14 @@
         contactName: '',
         contactPhone: ''
       };
-      const assigneeOpts = (sel) => state.data.assignees.map(a => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${a.name}</option>`).join('');
+      const assigneeOpts = (sel) => state.data.assignees.map(a => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${escapeHtml(a.name)}</option>`).join('');
 
       openModal(`
-        <h3 class="text-base font-bold text-gray-900 mb-3">${existing ? '고정 일정 수정' : '새 고정 일정 추가'}</h3>
+        <h3 class="text-base font-bold text-gray-900 mb-3">${existing ? '매주 고정 일정 수정' : '새 고정 일정 추가'}</h3>
         <div class="space-y-3 text-xs mb-5">
           <div>
             <label class="block font-semibold text-gray-600 mb-1">일정 이름</label>
-            <input id="tf-title" type="text" value="${t.title}" placeholder="예: 초등학교, 태권도, 주말 축구" class="w-full rounded-xl border border-gray-200 p-2.5 text-sm" />
+            <input id="tf-title" type="text" value="${escapeHtml(t.title)}" placeholder="예: 초등학교, 태권도, 주말 축구" class="w-full rounded-xl border border-gray-200 p-2.5 text-sm" />
           </div>
           <div>
             <label class="block font-semibold text-gray-600 mb-1.5">요일 선택 (월~일)</label>
@@ -1991,22 +2293,22 @@
           <div class="bg-gray-50 rounded-xl p-3 space-y-2">
             <div class="font-bold text-gray-700">↑ 등원 이동 정보</div>
             <div class="grid grid-cols-2 gap-2">
-              <input id="tf-g-short" type="text" value="${t.going.locationShort}" placeholder="짧은 위치 (예: 정문)" class="rounded-lg border border-gray-200 p-2 bg-white" />
+              <input id="tf-g-short" type="text" value="${escapeHtml(t.going.locationShort)}" placeholder="짧은 위치 (예: 정문)" class="rounded-lg border border-gray-200 p-2 bg-white" />
               <select id="tf-g-asg" class="rounded-lg border border-gray-200 p-2 bg-white">${assigneeOpts(t.going.assigneeId)}</select>
             </div>
-            <input id="tf-g-full" type="text" value="${t.going.locationFull || ''}" placeholder="상세 위치 메모" class="w-full rounded-lg border border-gray-200 p-2 bg-white" />
+            <input id="tf-g-full" type="text" value="${escapeHtml(t.going.locationFull || '')}" placeholder="상세 위치 메모" class="w-full rounded-lg border border-gray-200 p-2 bg-white" />
           </div>
           <div class="bg-blue-50/60 rounded-xl p-3 space-y-2">
             <div class="font-bold text-blue-700">↓ 하원 픽업 정보</div>
             <div class="grid grid-cols-2 gap-2">
-              <input id="tf-r-short" type="text" value="${t.returning.locationShort}" placeholder="짧은 위치 (예: 후문)" class="rounded-lg border border-gray-200 p-2 bg-white" />
+              <input id="tf-r-short" type="text" value="${escapeHtml(t.returning.locationShort)}" placeholder="짧은 위치 (예: 후문)" class="rounded-lg border border-gray-200 p-2 bg-white" />
               <select id="tf-r-asg" class="rounded-lg border border-gray-200 p-2 bg-white">${assigneeOpts(t.returning.assigneeId)}</select>
             </div>
-            <input id="tf-r-full" type="text" value="${t.returning.locationFull || ''}" placeholder="상세 픽업 메모" class="w-full rounded-lg border border-gray-200 p-2 bg-white" />
+            <input id="tf-r-full" type="text" value="${escapeHtml(t.returning.locationFull || '')}" placeholder="상세 픽업 메모" class="w-full rounded-lg border border-gray-200 p-2 bg-white" />
           </div>
           <div class="grid grid-cols-2 gap-2">
-            <input id="tf-cname" type="text" value="${t.contactName || ''}" placeholder="연락처 이름" class="rounded-xl border border-gray-200 p-2.5" />
-            <input id="tf-cphone" type="tel" value="${t.contactPhone || ''}" placeholder="전화번호" class="rounded-xl border border-gray-200 p-2.5" />
+            <input id="tf-cname" type="text" value="${escapeHtml(t.contactName || '')}" placeholder="연락처 이름" class="rounded-xl border border-gray-200 p-2.5" />
+            <input id="tf-cphone" type="tel" value="${escapeHtml(t.contactPhone || '')}" placeholder="전화번호" class="rounded-xl border border-gray-200 p-2.5" />
           </div>
         </div>
         <div class="flex gap-2">
@@ -2058,7 +2360,7 @@
     }
 
     function openAdhocModal() {
-      const assigneeOpts = (sel) => state.data.assignees.map(a => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${a.name}</option>`).join('');
+      const assigneeOpts = (sel) => state.data.assignees.map(a => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${escapeHtml(a.name)}</option>`).join('');
       openModal(`
         <h3 class="text-base font-bold text-gray-900 mb-3">임시·행사 일정 추가</h3>
         <div class="space-y-3 text-xs mb-5">
@@ -2137,7 +2439,8 @@
       }, '임시 일정이 추가되었습니다.');
     }
 
-    function openModal(html) {
+    function openModal(html, onCancel = null) {
+      window._modalCancelCallback = onCancel;
       const root = document.getElementById('modal-root');
       const panel = document.getElementById('modal-panel');
       panel.innerHTML = `<div class="w-10 h-1 bg-gray-200 rounded-full mx-auto mb-4"></div>` + html;
@@ -2145,7 +2448,14 @@
       document.body.style.overflow = 'hidden';
     }
 
+    function handleModalBackdropClick() {
+      const cb = window._modalCancelCallback;
+      closeModal();
+      if (typeof cb === 'function') cb();
+    }
+
     function closeModal() {
+      window._modalCancelCallback = null;
       document.getElementById('modal-root').classList.add('hidden');
       document.body.style.overflow = '';
     }
