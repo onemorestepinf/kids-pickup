@@ -16,12 +16,12 @@
   <!-- =================================================================== -->
   <script>
     window.FIREBASE_CONFIG = {
-      apiKey: "AIzaSyCxL6nPHe9ktNv8AEWaJFqtuCwuisTooKI",
-      authDomain: "kids-pickup-manager.firebaseapp.com",
-      projectId: "kids-pickup-manager",
-      storageBucket: "kids-pickup-manager.firebasestorage.app",
-      messagingSenderId: "212329203863",
-      appId: "1:212329203863:web:cd688fe0949192704a41d2"
+      apiKey: "여기에_apiKey_입력",
+      authDomain: "여기에_authDomain_입력",
+      projectId: "여기에_projectId_입력",
+      storageBucket: "여기에_storageBucket_입력",
+      messagingSenderId: "여기에_messagingSenderId_입력",
+      appId: "여기에_appId_입력"
     };
   </script>
   <!-- =================================================================== -->
@@ -152,7 +152,7 @@
           아
         </div>
         <span class="font-bold text-[15px] text-gray-800 tracking-tight">아이 픽업 매니저</span>
-        <span class="text-[10px] font-bold text-gray-400 bg-gray-100 px-1.5 py-0.5 rounded">v5</span>
+        <span class="text-[10px] font-bold text-gray-400 bg-gray-100 px-1.5 py-0.5 rounded">v6</span>
       </div>
       <div class="flex items-center gap-2">
         <span id="sync-badge" class="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
@@ -391,7 +391,7 @@
   </script>
 
   <!-- =================================================================== -->
-  <!-- MAIN APP UI LOGIC (v5: 이 날만 수정 / 이 날만 제외 / 드래그 범위 선택) -->
+  <!-- MAIN APP UI LOGIC (v6: 임시 일정 수정 & 등·하원 분리 입력) -->
   <!-- =================================================================== -->
   <script>
     const START_HOUR = 8;
@@ -672,7 +672,7 @@
         });
 
       const adhocs = (log.adhocEvents || []).map(e => ({
-        ...e, source: 'adhoc', dateKey, isCanceled: false, isOverridden: false, overrideNote: ''
+        ...e, source: 'adhoc', dateKey, isCanceled: false, isOverridden: false, overrideNote: e.note || ''
       }));
 
       return [...fromTemplates, ...adhocs].sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime));
@@ -1110,9 +1110,9 @@
                           <span class="dot" style="background:${gAsg.dotColor}"></span>${escapeHtml(gAsg.name)}
                         </button>
                       ` : `
-                        <span class="inline-flex items-center gap-1 text-[11px] font-semibold text-gray-700 bg-white px-2 py-0.5 rounded-full border border-gray-200 shrink-0">
+                        <button onclick="openAdhocModal('${ev.id}', '${state.selectedDate}')" class="inline-flex items-center gap-1 text-[11px] font-semibold text-gray-700 bg-white hover:bg-emerald-50 px-2 py-0.5 rounded-full border border-gray-200 shrink-0">
                           <span class="dot" style="background:${gAsg.dotColor}"></span>${escapeHtml(gAsg.name)}
-                        </span>
+                        </button>
                       `}
                     </div>
                     <div class="flex items-center justify-between gap-2">
@@ -1125,9 +1125,9 @@
                           <span class="dot" style="background:${rAsg.dotColor}"></span>${escapeHtml(rAsg.name)}
                         </button>
                       ` : `
-                        <span class="inline-flex items-center gap-1 text-[11px] font-bold text-gray-800 bg-white px-2 py-0.5 rounded-full border border-gray-200 shrink-0">
+                        <button onclick="openAdhocModal('${ev.id}', '${state.selectedDate}')" class="inline-flex items-center gap-1 text-[11px] font-bold text-gray-800 bg-white hover:bg-emerald-50 px-2 py-0.5 rounded-full border border-gray-300 shrink-0">
                           <span class="dot" style="background:${rAsg.dotColor}"></span>${escapeHtml(rAsg.name)}
-                        </span>
+                        </button>
                       `}
                     </div>
                     ${ev.overrideNote ? `
@@ -1154,7 +1154,10 @@
                           ${ev.isCanceled ? '휴원 취소' : '오늘 휴원'}
                         </button>
                       ` : `
-                        <button onclick="deleteAdhocEvent('${ev.id}', '${state.selectedDate}')" class="text-[11px] font-medium px-2.5 py-1.5 rounded-lg bg-red-50 text-red-600">
+                        <button onclick="openAdhocModal('${ev.id}', '${state.selectedDate}')" class="text-[11px] font-semibold px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100">
+                          수정
+                        </button>
+                        <button onclick="deleteAdhocEvent('${ev.id}', '${state.selectedDate}')" class="text-[11px] font-medium px-2.5 py-1.5 rounded-lg bg-red-50 text-red-600 hover:bg-red-100">
                           삭제
                         </button>
                       `}
@@ -1749,24 +1752,55 @@
       const ev = log && (log.adhocEvents || []).find(e => e.id === adhocId);
       if (!ev) return;
       const color = getColorPreset(ev.colorId);
+      const gAsg = getAssignee(ev.going.assigneeId);
       const rAsg = getAssignee(ev.returning.assigneeId);
 
       openModal(`
         <div class="flex items-center justify-between mb-3">
-          <div class="flex items-center gap-2">
+          <div class="flex items-center gap-2 flex-wrap">
             <span class="px-2.5 py-1 rounded-lg text-sm font-extrabold" style="background:${color.bg}; color:${color.text};">${escapeHtml(ev.title)}</span>
             <span class="text-xs font-bold bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded-full">임시 일정</span>
+            <span class="text-xs font-semibold text-gray-500">${dateKey}</span>
           </div>
-          <span class="text-xs font-bold text-gray-700">${ev.startTime} - ${ev.endTime}</span>
+          <span class="text-xs font-bold text-gray-700 shrink-0">${ev.startTime} - ${ev.endTime}</span>
         </div>
-        <div class="bg-gray-50 rounded-2xl p-3.5 mb-4 text-xs space-y-1.5">
-          <div><span class="text-gray-400 font-bold">날짜:</span> ${dateKey}</div>
-          <div><span class="text-gray-400 font-bold">위치:</span> ${escapeHtml(ev.returning.locationFull || ev.returning.locationShort)}</div>
-          <div><span class="text-gray-400 font-bold">담당자:</span> ${escapeHtml(rAsg.name)}</div>
+        <div class="space-y-2.5 bg-gray-50 rounded-2xl p-3.5 mb-4 text-xs">
+          <div>
+            <div class="text-[11px] font-bold text-gray-400 mb-0.5">↑ 등원 이동</div>
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-semibold text-gray-800">${escapeHtml(ev.going.locationFull || ev.going.locationShort)} <span class="text-gray-400">(${escapeHtml(ev.going.locationShort)})</span></span>
+              <span class="inline-flex items-center gap-1 bg-white px-2 py-0.5 rounded-full border border-gray-200 font-semibold shrink-0">
+                <span class="dot" style="background:${gAsg.dotColor}"></span>${escapeHtml(gAsg.name)}
+              </span>
+            </div>
+          </div>
+          <div class="border-t border-gray-200/70 pt-2.5">
+            <div class="text-[11px] font-bold text-blue-500 mb-0.5">↓ 하원 픽업</div>
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-semibold text-gray-800">${escapeHtml(ev.returning.locationFull || ev.returning.locationShort)} <span class="text-gray-400">(${escapeHtml(ev.returning.locationShort)})</span></span>
+              <span class="inline-flex items-center gap-1 bg-white px-2 py-0.5 rounded-full border border-gray-200 font-bold shrink-0">
+                <span class="dot" style="background:${rAsg.dotColor}"></span>${escapeHtml(rAsg.name)}
+              </span>
+            </div>
+          </div>
+          ${ev.note ? `
+            <div class="border-t border-gray-200/70 pt-2.5 text-amber-800 font-medium">
+              📝 ${escapeHtml(ev.note)}
+            </div>
+          ` : ''}
+          ${ev.contactPhone ? `
+            <div class="border-t border-gray-200/70 pt-2.5 flex items-center justify-between">
+              <div>
+                <div class="text-[11px] font-bold text-gray-400">연락처</div>
+                <div class="font-semibold text-gray-700">${escapeHtml(ev.contactName || '연락처')} · ${escapeHtml(ev.contactPhone)}</div>
+              </div>
+              <a href="tel:${ev.contactPhone}" class="bg-blue-600 text-white text-xs font-semibold px-3 py-1.5 rounded-lg">전화 걸기</a>
+            </div>
+          ` : ''}
         </div>
         <div class="flex gap-2">
-          <button onclick="deleteAdhocEvent('${ev.id}', '${dateKey}')" class="flex-1 py-3 rounded-xl bg-red-50 text-red-600 text-sm font-bold">삭제</button>
-          <button onclick="closeModal()" class="flex-1 py-3 rounded-xl bg-gray-900 text-white text-sm font-semibold">닫기</button>
+          <button onclick="deleteAdhocEvent('${ev.id}', '${dateKey}')" class="px-4 py-3 rounded-xl bg-red-50 text-red-600 text-xs font-bold">삭제</button>
+          <button onclick="openAdhocModal('${ev.id}', '${dateKey}')" class="flex-1 py-3 rounded-xl bg-gray-900 text-white text-sm font-semibold">임시 일정 수정</button>
         </div>
       `);
     }
@@ -2359,84 +2393,159 @@
       }, editId ? '고정 일정이 수정되었습니다.' : '새 고정 일정이 추가되었습니다.');
     }
 
-    function openAdhocModal() {
+    function copyAdhocGoingToReturning() {
+      const gShort = document.getElementById('ah-g-short');
+      const gFull = document.getElementById('ah-g-full');
+      const gAsg = document.getElementById('ah-g-asg');
+      if (gShort) document.getElementById('ah-r-short').value = gShort.value;
+      if (gFull) document.getElementById('ah-r-full').value = gFull.value;
+      if (gAsg) document.getElementById('ah-r-asg').value = gAsg.value;
+    }
+
+    function openAdhocModal(editId = null, origDateKey = null) {
+      const targetDate = origDateKey || state.selectedDate;
+      const log = state.data.dailyLogs && state.data.dailyLogs[targetDate];
+      const existing = (editId && log && Array.isArray(log.adhocEvents))
+        ? log.adhocEvents.find(e => e.id === editId)
+        : null;
+
+      const ev = existing || {
+        title: '',
+        startTime: '16:30',
+        endTime: '17:30',
+        colorId: 'mint',
+        going: { locationShort: '', locationFull: '', assigneeId: 'mom' },
+        returning: { locationShort: '', locationFull: '', assigneeId: 'mom' },
+        contactName: '',
+        contactPhone: '',
+        note: ''
+      };
+
       const assigneeOpts = (sel) => state.data.assignees.map(a => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${escapeHtml(a.name)}</option>`).join('');
+
       openModal(`
-        <h3 class="text-base font-bold text-gray-900 mb-3">임시·행사 일정 추가</h3>
+        <h3 class="text-base font-bold text-gray-900 mb-3">${existing ? '임시·행사 일정 수정' : '임시·행사 일정 추가'}</h3>
         <div class="space-y-3 text-xs mb-5">
           <div>
             <label class="block font-semibold text-gray-600 mb-1">날짜</label>
-            <input id="ah-date" type="date" value="${state.selectedDate}" class="w-full rounded-xl border border-gray-200 p-2.5 text-sm" />
+            <input id="ah-date" type="date" value="${targetDate}" class="w-full rounded-xl border border-gray-200 p-2.5 text-sm" />
           </div>
           <div>
             <label class="block font-semibold text-gray-600 mb-1">일정 이름</label>
-            <input id="ah-title" type="text" placeholder="예: 소아과, 학부모총회, 보강" class="w-full rounded-xl border border-gray-200 p-2.5 text-sm" />
+            <input id="ah-title" type="text" value="${escapeHtml(ev.title)}" placeholder="예: 소아과, 학부모총회, 보강" class="w-full rounded-xl border border-gray-200 p-2.5 text-sm" />
           </div>
           <div class="grid grid-cols-2 gap-2">
             <div>
               <label class="block font-semibold text-gray-600 mb-1">시작 시각</label>
-              <input id="ah-start" type="time" value="16:30" class="w-full rounded-xl border border-gray-200 p-2.5 text-sm" />
+              <input id="ah-start" type="time" value="${ev.startTime}" class="w-full rounded-xl border border-gray-200 p-2.5 text-sm" />
             </div>
             <div>
               <label class="block font-semibold text-gray-600 mb-1">종료 시각</label>
-              <input id="ah-end" type="time" value="17:30" class="w-full rounded-xl border border-gray-200 p-2.5 text-sm" />
+              <input id="ah-end" type="time" value="${ev.endTime}" class="w-full rounded-xl border border-gray-200 p-2.5 text-sm" />
             </div>
           </div>
           <div>
             <label class="block font-semibold text-gray-600 mb-1.5">색상</label>
             <div class="grid grid-cols-4 gap-1.5">
-              ${COLOR_PRESETS.map((c, idx) => `
+              ${COLOR_PRESETS.map(c => `
                 <label class="cursor-pointer">
-                  <input type="radio" name="ah-color" value="${c.id}" ${idx === 3 ? 'checked' : ''} class="peer hidden" />
+                  <input type="radio" name="ah-color" value="${c.id}" ${ev.colorId === c.id ? 'checked' : ''} class="peer hidden" />
                   <span class="block text-center py-1.5 rounded-lg text-[11px] font-bold border-2 border-transparent peer-checked:border-gray-900" style="background:${c.bg}; color:${c.text};">${c.name}</span>
                 </label>
               `).join('')}
             </div>
           </div>
+          <div class="bg-gray-50 rounded-xl p-3 space-y-2">
+            <div class="font-bold text-gray-700">↑ 등원 이동 정보</div>
+            <div class="grid grid-cols-2 gap-2">
+              <input id="ah-g-short" type="text" value="${escapeHtml(ev.going.locationShort || '')}" placeholder="짧은 위치 (예: 소아과)" class="rounded-lg border border-gray-200 p-2 bg-white" />
+              <select id="ah-g-asg" class="rounded-lg border border-gray-200 p-2 bg-white">${assigneeOpts(ev.going.assigneeId)}</select>
+            </div>
+            <input id="ah-g-full" type="text" value="${escapeHtml(ev.going.locationFull || '')}" placeholder="상세 위치 메모 (선택)" class="w-full rounded-lg border border-gray-200 p-2 bg-white" />
+          </div>
+          <div class="bg-blue-50/60 rounded-xl p-3 space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="font-bold text-blue-700">↓ 하원 픽업 정보</span>
+              <button type="button" onclick="copyAdhocGoingToReturning()" class="text-[10.5px] font-semibold text-blue-600 bg-white px-2 py-0.5 rounded-md border border-blue-200 hover:bg-blue-50">↑ 등원과 동일</button>
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <input id="ah-r-short" type="text" value="${escapeHtml(ev.returning.locationShort || '')}" placeholder="비우면 등원 위치와 동일" class="rounded-lg border border-gray-200 p-2 bg-white" />
+              <select id="ah-r-asg" class="rounded-lg border border-gray-200 p-2 bg-white">${assigneeOpts(ev.returning.assigneeId)}</select>
+            </div>
+            <input id="ah-r-full" type="text" value="${escapeHtml(ev.returning.locationFull || '')}" placeholder="상세 픽업 메모 (선택)" class="w-full rounded-lg border border-gray-200 p-2 bg-white" />
+          </div>
           <div class="grid grid-cols-2 gap-2">
-            <div>
-              <label class="block font-semibold text-gray-600 mb-1">위치</label>
-              <input id="ah-loc" type="text" placeholder="예: OO소아과" class="w-full rounded-xl border border-gray-200 p-2.5" />
-            </div>
-            <div>
-              <label class="block font-semibold text-gray-600 mb-1">담당자</label>
-              <select id="ah-asg" class="w-full rounded-xl border border-gray-200 p-2.5 bg-white">${assigneeOpts('mom')}</select>
-            </div>
+            <input id="ah-cname" type="text" value="${escapeHtml(ev.contactName || '')}" placeholder="연락처 이름 (선택)" class="rounded-xl border border-gray-200 p-2.5" />
+            <input id="ah-cphone" type="tel" value="${escapeHtml(ev.contactPhone || '')}" placeholder="전화번호 (선택)" class="rounded-xl border border-gray-200 p-2.5" />
+          </div>
+          <div>
+            <label class="block font-semibold text-gray-600 mb-1">메모 (선택)</label>
+            <input id="ah-note" type="text" value="${escapeHtml(ev.note || '')}" placeholder="예: 예방접종 수첩 챙기기, 3층 접수" class="w-full rounded-xl border border-gray-200 p-2.5" />
           </div>
         </div>
         <div class="flex gap-2">
           <button onclick="closeModal()" class="flex-1 py-3 rounded-xl bg-gray-100 text-gray-700 text-sm font-semibold">취소</button>
-          <button onclick="saveAdhocForm()" class="flex-1 py-3 rounded-xl bg-blue-600 text-white text-sm font-semibold">추가</button>
+          <button onclick="saveAdhocForm('${existing ? existing.id : ''}', '${existing ? targetDate : ''}')" class="flex-1 py-3 rounded-xl bg-blue-600 text-white text-sm font-semibold">${existing ? '수정 저장' : '추가'}</button>
         </div>
       `);
     }
 
-    function saveAdhocForm() {
+    function saveAdhocForm(editId = '', origDateKey = '') {
       const dateKey = document.getElementById('ah-date').value;
       const title = document.getElementById('ah-title').value.trim();
       const startTime = document.getElementById('ah-start').value;
       const endTime = document.getElementById('ah-end').value;
       const colorId = document.querySelector('input[name="ah-color"]:checked').value;
-      const loc = document.getElementById('ah-loc').value.trim() || '지정 위치';
-      const asg = document.getElementById('ah-asg').value;
 
+      const gShortRaw = document.getElementById('ah-g-short').value.trim();
+      const gFullRaw = document.getElementById('ah-g-full').value.trim();
+      const gAsg = document.getElementById('ah-g-asg').value;
+
+      const rShortRaw = document.getElementById('ah-r-short').value.trim();
+      const rFullRaw = document.getElementById('ah-r-full').value.trim();
+      const rAsg = document.getElementById('ah-r-asg').value;
+
+      const contactName = document.getElementById('ah-cname').value.trim();
+      const contactPhone = document.getElementById('ah-cphone').value.trim();
+      const note = document.getElementById('ah-note').value.trim();
+
+      if (!dateKey) { alert('날짜를 선택해 주세요.'); return; }
       if (!title) { alert('일정 이름을 입력해 주세요.'); return; }
       if (timeToMinutes(endTime) <= timeToMinutes(startTime)) { alert('종료 시각은 시작 시각보다 늦어야 합니다.'); return; }
 
-      const newAdhoc = {
-        id: 'adhoc_' + Date.now(),
+      const gShort = gShortRaw || (gFullRaw ? gFullRaw.slice(0, 4) : '이동');
+      const gFull = gFullRaw || gShortRaw || '지정 위치';
+      const rShort = rShortRaw || (rFullRaw ? rFullRaw.slice(0, 4) : gShort);
+      const rFull = rFullRaw || rShortRaw || gFull;
+
+      const adhocObj = {
+        id: editId || ('adhoc_' + Date.now()),
         title, startTime, endTime, colorId,
-        going: { locationShort: loc.slice(0, 4), locationFull: loc, assigneeId: asg },
-        returning: { locationShort: loc.slice(0, 4), locationFull: loc, assigneeId: asg },
-        contactName: '', contactPhone: ''
+        going: { locationShort: gShort, locationFull: gFull, assigneeId: gAsg },
+        returning: { locationShort: rShort, locationFull: rFull, assigneeId: rAsg },
+        contactName, contactPhone, note
       };
 
       state.selectedDate = dateKey;
       closeModal();
       mutateData((d) => {
-        const log = ensureDailyLogOn(d, dateKey);
-        log.adhocEvents.push(newAdhoc);
-      }, '임시 일정이 추가되었습니다.');
+        if (editId && origDateKey && origDateKey !== dateKey) {
+          // 날짜가 변경된 경우 기존 날짜에서 제거 후 새 날짜로 이동
+          if (d.dailyLogs && d.dailyLogs[origDateKey] && Array.isArray(d.dailyLogs[origDateKey].adhocEvents)) {
+            d.dailyLogs[origDateKey].adhocEvents = d.dailyLogs[origDateKey].adhocEvents.filter(e => e.id !== editId);
+          }
+          const newLog = ensureDailyLogOn(d, dateKey);
+          newLog.adhocEvents.push(adhocObj);
+        } else if (editId) {
+          const log = ensureDailyLogOn(d, dateKey);
+          const idx = log.adhocEvents.findIndex(e => e.id === editId);
+          if (idx >= 0) log.adhocEvents[idx] = adhocObj;
+          else log.adhocEvents.push(adhocObj);
+        } else {
+          const log = ensureDailyLogOn(d, dateKey);
+          log.adhocEvents.push(adhocObj);
+        }
+      }, editId ? '임시 일정이 수정되었습니다.' : '임시 일정이 추가되었습니다.');
     }
 
     function openModal(html, onCancel = null) {
