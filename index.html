@@ -16,12 +16,12 @@
   <!-- =================================================================== -->
   <script>
     window.FIREBASE_CONFIG = {
-      apiKey: "AIzaSyCxL6nPHe9ktNv8AEWaJFqtuCwuisTooKI",
-      authDomain: "kids-pickup-manager.firebaseapp.com",
-      projectId: "kids-pickup-manager",
-      storageBucket: "kids-pickup-manager.firebasestorage.app",
-      messagingSenderId: "212329203863",
-      appId: "1:212329203863:web:cd688fe0949192704a41d2"
+      apiKey: "여기에_apiKey_입력",
+      authDomain: "여기에_authDomain_입력",
+      projectId: "여기에_projectId_입력",
+      storageBucket: "여기에_storageBucket_입력",
+      messagingSenderId: "여기에_messagingSenderId_입력",
+      appId: "여기에_appId_입력"
     };
   </script>
   <!-- =================================================================== -->
@@ -38,12 +38,11 @@
       color: #191f28;
     }
     .app-shell {
-      max-width: 540px;
+      width: 100%;
       min-height: 100dvh;
       margin: 0 auto;
       background-color: #f9fafb;
       position: relative;
-      box-shadow: 0 0 30px rgba(0,0,0,0.06);
       padding-bottom: 84px;
     }
     .no-scrollbar::-webkit-scrollbar { display: none; }
@@ -152,7 +151,7 @@
           아
         </div>
         <span class="font-bold text-[15px] text-gray-800 tracking-tight">아이 픽업 매니저</span>
-        <span class="text-[10px] font-bold text-gray-400 bg-gray-100 px-1.5 py-0.5 rounded">v6</span>
+        <span class="text-[10px] font-bold text-gray-400 bg-gray-100 px-1.5 py-0.5 rounded">v7</span>
       </div>
       <div class="flex items-center gap-2">
         <span id="sync-badge" class="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
@@ -169,7 +168,7 @@
       id="fab-btn"
       onclick="openAddChoiceModal()"
       aria-label="일정 추가"
-      class="fixed bottom-[84px] right-4 sm:right-[calc(50%-254px)] z-30 w-[52px] h-[52px] rounded-full bg-blue-600 hover:bg-blue-700 active:scale-95 text-white shadow-lg shadow-blue-600/30 flex items-center justify-center transition"
+      class="fixed bottom-[84px] right-4 sm:right-6 z-30 w-[52px] h-[52px] rounded-full bg-blue-600 hover:bg-blue-700 active:scale-95 text-white shadow-lg shadow-blue-600/30 flex items-center justify-center transition"
     >
       <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
         <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
@@ -177,7 +176,7 @@
     </button>
 
     <!-- Bottom 4-Tab Navigation -->
-    <nav class="fixed bottom-0 left-0 right-0 max-w-[540px] mx-auto bg-white border-t border-gray-100 z-30 grid grid-cols-4 h-[68px] pb-1">
+    <nav class="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-100 z-30 grid grid-cols-4 h-[68px] pb-1">
       <button onclick="switchTab('daily')" id="nav-daily" class="nav-btn flex flex-col items-center justify-center gap-1 text-blue-600">
         <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
@@ -391,7 +390,7 @@
   </script>
 
   <!-- =================================================================== -->
-  <!-- MAIN APP UI LOGIC (v6: 임시 일정 수정 & 등·하원 분리 입력) -->
+  <!-- MAIN APP UI LOGIC (v7: 주간 보기 범위 토글·자동 맞춤 & 화면폭 제한 해제) -->
   <!-- =================================================================== -->
   <script>
     const START_HOUR = 8;
@@ -399,6 +398,7 @@
     const HOUR_HEIGHT = 60; // 1시간 = 60px (1분 = 1px, 15분 = 15px)
     const SNAP_MINUTES = 15;
     const SNAPSHOT_KEY = 'kids_pickup_auto_snapshots_v1';
+    const WEEKLY_RANGE_KEY = 'kids_pickup_weekly_range_v1';
     const WEEK_DOW_ORDER = [1, 2, 3, 4, 5, 6, 0];
 
     const COLOR_PRESETS = [
@@ -463,15 +463,24 @@
       return d;
     }
 
-    function getMonthWeekLabel(mondayDate) {
+    function getMonthWeekLabel(mondayDate, dayCount = 7) {
       const thu = new Date(mondayDate);
       thu.setDate(mondayDate.getDate() + 3);
       const month = thu.getMonth() + 1;
       const weekNum = Math.ceil(thu.getDate() / 7);
-      const sun = new Date(mondayDate);
-      sun.setDate(mondayDate.getDate() + 6);
-      const rangeStr = `${mondayDate.getMonth() + 1}.${mondayDate.getDate()}~${sun.getMonth() + 1}.${sun.getDate()}`;
-      return { title: `${month}월 ${weekNum}주차`, range: rangeStr };
+      const endDate = new Date(mondayDate);
+      endDate.setDate(mondayDate.getDate() + dayCount - 1);
+      const rangeStr = `${mondayDate.getMonth() + 1}.${mondayDate.getDate()}~${endDate.getMonth() + 1}.${endDate.getDate()}`;
+      const dayLabel = dayCount === 5 ? '월~금' : (dayCount === 6 ? '월~토' : '월~일');
+      return { title: `${month}월 ${weekNum}주차`, range: rangeStr, dayLabel };
+    }
+
+    function loadSavedWeeklyRangeMode() {
+      try {
+        const v = localStorage.getItem(WEEKLY_RANGE_KEY);
+        if (['auto', '5', '6', '7'].includes(v)) return v;
+      } catch (e) {}
+      return 'auto';
     }
 
     window.getSampleData = function() {
@@ -537,6 +546,7 @@
       activeTab: 'daily',
       selectedDate: formatDateKey(new Date()),
       weeklyOffset: 0,
+      weeklyRangeMode: loadSavedWeeklyRangeMode(),
       weeklyFilter: 'all',
       monthlyYear: new Date().getFullYear(),
       monthlyMonth: new Date().getMonth(),
@@ -1463,6 +1473,12 @@
       render();
     }
 
+    function setWeeklyRangeMode(mode) {
+      state.weeklyRangeMode = mode;
+      try { localStorage.setItem(WEEKLY_RANGE_KEY, mode); } catch (e) {}
+      render();
+    }
+
     function onWeeklyColumnClick(event, dow) {
       if (Date.now() < window._suppressClickUntil) return;
       const rect = event.currentTarget.getBoundingClientRect();
@@ -1484,13 +1500,12 @@
 
       const baseMonday = getMondayOfDate(new Date());
       baseMonday.setDate(baseMonday.getDate() + state.weeklyOffset * 7);
-      const weekInfo = getMonthWeekLabel(baseMonday);
 
-      const weekDays = [];
+      const allWeekDays = [];
       for (let i = 0; i < 7; i++) {
         const dt = new Date(baseMonday);
         dt.setDate(baseMonday.getDate() + i);
-        weekDays.push({
+        allWeekDays.push({
           dow: dt.getDay(),
           dateObj: dt,
           dateKey: formatDateKey(dt),
@@ -1500,6 +1515,33 @@
           isSun: dt.getDay() === 0
         });
       }
+
+      // ★ v7: 보기 범위 결정 (자동: 주말 일정 유무에 따라 월~금 / 월~토 / 월~일 자동 전환)
+      const hasSatEvents = getEventsForDate(allWeekDays[5].dateKey).length > 0 || getExcludedTemplatesForDate(allWeekDays[5].dateKey).length > 0;
+      const hasSunEvents = getEventsForDate(allWeekDays[6].dateKey).length > 0 || getExcludedTemplatesForDate(allWeekDays[6].dateKey).length > 0;
+
+      let visibleCount = 5;
+      if (state.weeklyRangeMode === '5') visibleCount = 5;
+      else if (state.weeklyRangeMode === '6') visibleCount = 6;
+      else if (state.weeklyRangeMode === '7') visibleCount = 7;
+      else {
+        if (hasSunEvents) visibleCount = 7;
+        else if (hasSatEvents) visibleCount = 6;
+        else visibleCount = 5;
+      }
+
+      const weekDays = allWeekDays.slice(0, visibleCount);
+      const weekInfo = getMonthWeekLabel(baseMonday, visibleCount);
+      const gridMinWidthClass = visibleCount === 5 ? 'min-w-0' : (visibleCount === 6 ? 'min-w-[420px]' : 'min-w-[490px]');
+      const rangeModes = [
+        { id: 'auto', label: '자동' },
+        { id: '5', label: '월~금' },
+        { id: '6', label: '월~토' },
+        { id: '7', label: '월~일' }
+      ];
+      const rangeSubLabel = state.weeklyRangeMode === 'auto'
+        ? `${weekInfo.range} · 자동(${weekInfo.dayLabel})`
+        : `${weekInfo.range} (${weekInfo.dayLabel})`;
 
       const filterPills = [{ id: 'all', name: '전체', dotColor: null }, ...state.data.assignees].map(a => {
         const active = state.weeklyFilter === a.id;
@@ -1628,7 +1670,7 @@
               </button>
               <div>
                 <h1 class="text-base font-extrabold text-gray-900 leading-tight">${weekInfo.title}</h1>
-                <div class="text-[11px] font-medium text-gray-400">${weekInfo.range} (월~일)</div>
+                <div class="text-[11px] font-medium text-gray-400">${rangeSubLabel}</div>
               </div>
               <button onclick="changeWeek(1)" class="w-8 h-8 rounded-full hover:bg-gray-100 flex items-center justify-center text-gray-600" aria-label="다음 주">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5"/></svg>
@@ -1640,6 +1682,18 @@
             </div>
           </div>
 
+          <!-- 주간 보기 범위 토글 (자동 / 월~금 / 월~토 / 월~일) -->
+          <div class="flex items-center justify-between gap-2 mb-2">
+            <div class="inline-flex bg-gray-100 p-0.5 rounded-xl">
+              ${rangeModes.map(rm => {
+                const active = state.weeklyRangeMode === rm.id;
+                return `<button onclick="setWeeklyRangeMode('${rm.id}')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${active ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'}">${rm.label}</button>`;
+              }).join('')}
+            </div>
+            ${state.weeklyRangeMode === '5' && (hasSatEvents || hasSunEvents) ? `<button onclick="setWeeklyRangeMode('auto')" class="text-[10.5px] font-semibold text-amber-700 bg-amber-50 px-2 py-1 rounded-lg shrink-0">주말 일정 있음 →</button>` : ''}
+            ${state.weeklyRangeMode === '6' && hasSunEvents ? `<button onclick="setWeeklyRangeMode('7')" class="text-[10.5px] font-semibold text-amber-700 bg-amber-50 px-2 py-1 rounded-lg shrink-0">일요일 일정 있음 →</button>` : ''}
+          </div>
+
           <!-- 담당자 필터 -->
           <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">${filterPills}</div>
           <div class="mt-1.5 flex items-center gap-2 text-[10.5px] text-gray-500 flex-wrap">
@@ -1649,9 +1703,9 @@
           ${outOfRangeCount > 0 ? `<div class="mt-2 text-[11px] text-amber-700 bg-amber-50 rounded-lg px-2.5 py-1.5">08:00~21:00 시간 밖 일정이 ${outOfRangeCount}건 있습니다. 일간 탭에서 확인하세요.</div>` : ''}
         </div>
 
-        <!-- 월~일 7열 스크롤 래퍼 -->
+        <!-- 주간 그리드 스크롤 래퍼 -->
         <div class="bg-white overflow-x-auto no-scrollbar border-b border-gray-100">
-          <div class="min-w-[500px]">
+          <div class="${gridMinWidthClass}">
             <div class="bg-white border-b border-gray-200 flex">
               <div class="w-11 shrink-0 sticky left-0 z-20 bg-white border-r border-gray-100"></div>
               ${weekDays.map(wd => {
